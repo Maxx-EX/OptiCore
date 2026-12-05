@@ -13,7 +13,7 @@ namespace {
 
     void fill_tail(oc::OcTail &t, JNIEnv *env, jfloatArray gains, jfloatArray ccm,
                    jfloat exposure, jfloat contrast, jfloat saturation,
-                   jfloat temp, jfloat tint, jfloat sharpen, jfloat denoise, jfloat iso,
+                   jfloat temp, jfloat tint, jfloat sharpen, jfloat denoise, jfloat iso, jfloat shadow,
                    jfloatArray lut, int *lutOut, float **lutBuf) {
         t.exposure = exposure;
         t.contrast = contrast;
@@ -23,6 +23,7 @@ namespace {
         t.sharpen = sharpen;
     t.denoise = denoise;
     t.iso = iso > 1.f ? iso : 100.f;
+    t.shadow = shadow;
         t.lut = nullptr;
         t.lutSize = 0;
 
@@ -84,7 +85,7 @@ Java_com_nullsec_opticore_core_Native_processYuv(
         jobject outBuf,
         jfloatArray gains, jfloatArray ccm,
         jfloat exposure, jfloat contrast, jfloat saturation,
-        jfloat temp, jfloat tint, jfloat sharpen, jfloat denoise, jfloat iso,
+        jfloat temp, jfloat tint, jfloat sharpen, jfloat denoise, jfloat iso, jfloat shadow,
         jfloatArray lut, jboolean keepLinear) {
 
     auto *Y = (const uint8_t *) env->GetDirectBufferAddress(yBuf);
@@ -99,7 +100,7 @@ Java_com_nullsec_opticore_core_Native_processYuv(
     int lutSize = 0;
     float *lutBuf = nullptr;
     fill_tail(t, env, gains, ccm, exposure, contrast, saturation, temp, tint, sharpen,
-              denoise, iso, lut, &lutSize, &lutBuf);
+              denoise, iso, shadow, lut, &lutSize, &lutBuf);
     bool ok = oc::process_yuv(Y, U, V, w, h, yStride, uvStride, uvPixelStride,
                               out, t, keepLinear == JNI_TRUE);
     if (lutBuf) env->ReleaseFloatArrayElements(lut, lutBuf, JNI_ABORT);
@@ -113,7 +114,7 @@ Java_com_nullsec_opticore_core_Native_processRaw(
         jfloat black, jfloat white, jobject outBuf,
         jfloatArray gains, jfloatArray ccm,
         jfloat exposure, jfloat contrast, jfloat saturation,
-        jfloat temp, jfloat tint, jfloat sharpen, jfloat denoise, jfloat iso,
+        jfloat temp, jfloat tint, jfloat sharpen, jfloat denoise, jfloat iso, jfloat shadow,
         jfloatArray lut, jboolean keepLinear) {
 
     auto *raw = (const uint16_t *) env->GetDirectBufferAddress(rawBuf);
@@ -126,7 +127,7 @@ Java_com_nullsec_opticore_core_Native_processRaw(
     int lutSize = 0;
     float *lutBuf = nullptr;
     fill_tail(t, env, gains, ccm, exposure, contrast, saturation, temp, tint, sharpen,
-              denoise, iso, lut, &lutSize, &lutBuf);
+              denoise, iso, shadow, lut, &lutSize, &lutBuf);
     bool ok = oc::process_raw(raw, w, h, rowStrideBytes, cfa, black, white,
                               out, t, keepLinear == JNI_TRUE);
     if (lutBuf) env->ReleaseFloatArrayElements(lut, lutBuf, JNI_ABORT);
@@ -187,7 +188,7 @@ Java_com_nullsec_opticore_core_Native_stackFinish(
         JNIEnv *env, jobject, jobject outBuf,
         jfloatArray gains, jfloatArray ccm,
         jfloat exposure, jfloat contrast, jfloat saturation,
-        jfloat temp, jfloat tint, jfloat sharpen, jfloat denoise, jfloat iso,
+        jfloat temp, jfloat tint, jfloat sharpen, jfloat denoise, jfloat iso, jfloat shadow,
         jfloatArray lut, jboolean keepLinear) {
     auto *out = (uint8_t *) env->GetDirectBufferAddress(outBuf);
     if (!out) return JNI_FALSE;
@@ -195,7 +196,7 @@ Java_com_nullsec_opticore_core_Native_stackFinish(
     int lutSize = 0;
     float *lutBuf = nullptr;
     fill_tail(t, env, gains, ccm, exposure, contrast, saturation, temp, tint, sharpen,
-              denoise, iso, lut, &lutSize, &lutBuf);
+              denoise, iso, shadow, lut, &lutSize, &lutBuf);
     bool ok = oc::stack_finish(out, t, keepLinear == JNI_TRUE);
     if (lutBuf) env->ReleaseFloatArrayElements(lut, lutBuf, JNI_ABORT);
     return ok ? JNI_TRUE : JNI_FALSE;
@@ -222,7 +223,7 @@ Java_com_nullsec_opticore_core_Native_hdrFinish(
         JNIEnv *env, jobject, jobject outBuf,
         jfloatArray gains, jfloatArray ccm,
         jfloat exposure, jfloat contrast, jfloat saturation,
-        jfloat temp, jfloat tint, jfloat sharpen, jfloat denoise, jfloat iso,
+        jfloat temp, jfloat tint, jfloat sharpen, jfloat denoise, jfloat iso, jfloat shadow,
         jfloatArray lut, jboolean keepLinear) {
     auto *out = (uint8_t *) env->GetDirectBufferAddress(outBuf);
     if (!out) return JNI_FALSE;
@@ -230,7 +231,7 @@ Java_com_nullsec_opticore_core_Native_hdrFinish(
     int lutSize = 0;
     float *lutBuf = nullptr;
     fill_tail(t, env, gains, ccm, exposure, contrast, saturation, temp, tint, sharpen,
-              denoise, iso, lut, &lutSize, &lutBuf);
+              denoise, iso, shadow, lut, &lutSize, &lutBuf);
     bool ok = oc::hdr_finish(out, t, keepLinear == JNI_TRUE);
     if (lutBuf) env->ReleaseFloatArrayElements(lut, lutBuf, JNI_ABORT);
     return ok ? JNI_TRUE : JNI_FALSE;

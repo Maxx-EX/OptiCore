@@ -120,6 +120,7 @@ class MainActivity : Activity() {
     private var vig = 0.18f
     private var bokeh = 0f
     private var denoise = 0.35f
+    private var shadow = 0f
     private var zebraTh = 0.95f
 
     /**
@@ -766,6 +767,20 @@ class MainActivity : Activity() {
         })
         panel.addView(domainRow)
 
+        val toneRow = row()
+        listOf(0f, 0.35f, 0.7f).forEach { v ->
+            toneRow.addView(toggle(if (v == 0f) "动态 关" else "动态 " + Math.round(v * 100) + "%", shadow == v) {
+                shadow = v
+                applyLook()
+                if (v > 0.01f) toast("动态范围是成片算法，取景里不预演")
+                panel.removeAllViews()
+                buildPanel()
+                wrapPanelRows()
+                panel.requestLayout()
+            })
+        }
+        panel.addView(toneRow)
+
         panel.addView(sectionTitle("分辨率"))
         val resRow = row()
         val sizes = caps?.let { Capabilities.resolutionChoices(it, rawMode) } ?: emptyList()
@@ -1060,6 +1075,7 @@ class MainActivity : Activity() {
     /** 按模式把整组外观参数下发到取景，成片读同一组值，做到所见即所得。 */
     private fun applyLook() {
         controller?.denoise = denoise
+        controller?.shadow = shadow
         preview.denoise = denoise
         when (mode) {
             Mode.PORTRAIT -> {

@@ -97,6 +97,8 @@ class CameraController(private val ctx: Context) {
     var bokeh = 0f
     /** 色度降噪强度 0..1，成片在原生层做亮度引导的 3×3 色度平均。 */
     var denoise = 0f
+    /** 阴影提亮 0..1（base-detail 局部映射）。 */
+    var shadow = 0f
     var faceCount = 0
         private set
 
@@ -623,7 +625,7 @@ class CameraController(private val ctx: Context) {
                             val out = directBuffer(accW * accH * 4)
                             val ok = Native.stackFinish(
                                 out, gains, ccm, evScale, contrast, saturation, temp, tint,
-                                sharpen, denoise, lastIso.toFloat(), lut, wantDng
+                                sharpen, denoise, lastIso.toFloat(), shadow, lut, wantDng
                             )
                             if (!ok) { onFail("堆栈失败"); return@execute }
                             saveRgba(out, accW, accH, wantDng, ccm, gains, onDone, onFail)
@@ -686,7 +688,7 @@ class CameraController(private val ctx: Context) {
                             val out = directBuffer(accW * accH * 4)
                             val ok = Native.hdrFinish(
                                 out, gains, ccm, evScale, contrast, saturation, temp, tint,
-                                sharpen, denoise, lastIso.toFloat(), lut, wantDng
+                                sharpen, denoise, lastIso.toFloat(), shadow, lut, wantDng
                             )
                             if (!ok) { onFail("HDR 融合失败"); return@execute }
                             saveRgba(out, accW, accH, wantDng, ccm, gains, onDone, onFail)
@@ -728,14 +730,14 @@ class CameraController(private val ctx: Context) {
                                 f.raw, f.w, f.h, f.rawStride, caps?.cfa ?: 0,
                                 (caps?.blackLevel ?: 64).toFloat(), (caps?.whiteLevel ?: 1023).toFloat(),
                                 out, gains, ccm, evScale, contrast, saturation, temp, tint, sharpen,
-                                denoise, lastIso.toFloat(), lut, wantDng
+                                denoise, lastIso.toFloat(), shadow, lut, wantDng
                             )
                         } else {
                             Native.processYuv(
                                 f.y, f.u, f.v, f.w, f.h,
                                 f.yStride, f.uStride, f.uPixel,
                                 out, gains, ccm, evScale, contrast, saturation, temp, tint, sharpen,
-                                denoise, lastIso.toFloat(), lut, wantDng
+                                denoise, lastIso.toFloat(), shadow, lut, wantDng
                             )
                         }
                         if (!ok) { onFail("管线处理失败"); return@execute }

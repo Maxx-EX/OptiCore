@@ -296,6 +296,65 @@ namespace oc {
         g = (y - 0.2126f * r - 0.0722f * b) / 0.7152f;
     }
 
+    // ------------------------------------------------------- 阴影提亮（base-detail）
+    // 直接抬曲线会把高光一起推爆、还会在明暗交界留一圈光晕。这里只压"基底"：
+    // base 用 1/4 分辨率大核盒式模糊拿（只含低频），每像素乘 base^(−p)，p 随强度。
+    // 因为增益只依赖低频，边缘两侧的增益几乎一样，不会出现描边式光晕。
+    static void build_base_luma(const uint16_t *linear, int w, int h, const OcTail &tp,
+                                std::vector<float> &base, int &bw, int &bh) {
+        bw = w / 4;
+        bh = h / 4;
+        if (bw < 8 || bh < 8) { bw = 0; bh = 0; return; }
+        base.assign((size_t) bw * bh, 0.f);
+        const float inv = 1.f / 65535.f;
+        for (int y = 0; y < bh; ++y) {
+            for (int x = 0; x < bw; ++x) {
+                double sum = 0.0;
+                for (int dy = 0; dy < 4; ++dy) {
+                    const uint16_t *row = linear + (size_t) (y * 4 + dy) * w * 3;
+                    for (int dx = 0; dx < 4; ++dx) {
+                        const uint16_t *p = row + (size_t) (x * 4 + dx) * 3;
+                        const float r = p[0] * inv * tp.gains[0];
+                        const float g = p[1] * inv * tp.gains[1];
+                        const float b = p[2] * inv * tp.gains[2];
+                        sum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                    }
+                }
+                base[(size_t) y * bw + x] = (float) (sum / 16.0);
+            }
+        }
+        // 两遍 5×5 盒式，把中频也压掉，基底才够"钝"
+        std::vector<float> tmp(base.size());
+        for (int pass = 0; pass < 2; ++pass) {
+            for (int y = 0; y < bh; ++y) {
+                for (int x = 0; x < bw; ++x) {
+                    float sum = 0.f;
+                    int cnt = 0;
+                    for (int dx = -2; dx <= 2; ++dx) {
+                        const int xx = x + dx;
+                        if (xx < 0 || xx >= bw) continue;
+                        sum += base[(size_t) y * bw + xx];
+                        cnt++;
+                    }
+                    tmp[(size_t) y * bw + x] = cnt > 0 ? sum / (float) cnt : 0.f;
+                }
+            }
+            for (int y = 0; y < bh; ++y) {
+                for (int x = 0; x < bw; ++x) {
+                    float sum = 0.f;
+                    int cnt = 0;
+                    for (int dy = -2; dy <= 2; ++dy) {
+                        const int yy = y + dy;
+                        if (yy < 0 || yy >= bh) continue;
+                        sum += tmp[(size_t) yy * bw + x];
+                        cnt++;
+                    }
+                    base[(size_t) y * bw + x] = cnt > 0 ? sum / (float) cnt : 0.f;
+                }
+            }
+        }
+    }
+
     static inline float bilin_f(const std::vector<float> &im, int w, int h, float x, float y) {
         if (x < 0.f) x = 0.f; else if (x > w - 1.001f) x = w - 1.001f;
         if (y < 0.f) y = 0.f; else if (y > h - 1.001f) y = h - 1.001f;
@@ -438,6 +497,21 @@ namespace oc {
         ChromaGuide cg;
         if (tp.denoise > 0.001f) build_chroma_guide(linear, w, h, tp, tp.denoise, cg);
 
+        std::vector<float> base;
+        int bw = 0, bh = 0;
+        float gainLut[256];
+        if (tp.shadow > 0.01f) {
+            build_base_luma(linear, w, h, tp, base, bw, bh);
+            // p 越大阴影抬得越狠；用 256 级查表替代逐像素 pow
+            const float p = -0.34f * tp.shadow;
+            for (int i = 0; i < 256; ++i) {
+                const float b = (i + 0.5f) / 256.f;
+                float g = powf(b, p);
+                if (g > 5.f) g = 5.f;
+                gainLut[i] = g;
+            }
+        }
+
         // luma plane for unsharp mask
         std::vector<float> luma;
         if (tp.sharpen > 0.01f) luma.resize((size_t) w * h);
@@ -458,6 +532,17 @@ namespace oc {
                 float nr = m[0] * r + m[1] * g + m[2] * b;
                 float ng = m[3] * r + m[4] * g + m[5] * b;
                 float nb = m[6] * r + m[7] * g + m[8] * b;
+
+                // 阴影提亮：增益只来自低频基底，边缘两侧增益一致，不出光晕
+                if (bw > 0) {
+                    const float sx = (x + 0.5f) * 0.25f - 0.5f;
+                    const float sy = (y + 0.5f) * 0.25f - 0.5f;
+                    float b0 = bilin_f(base, bw, bh, sx, sy);
+                    b0 = clampf(b0, 0.f, 0.999f);
+                    const int gi = (int) (b0 * 256.f);
+                    const float gg = gainLut[gi < 0 ? 0 : (gi > 255 ? 255 : gi)];
+                    nr *= gg; ng *= gg; nb *= gg;
+                }
 
                 // 色度抑制：只改 Cb/Cr，亮度原样保留，所以锐度不受影响
                 if (cg.w > 0) {
