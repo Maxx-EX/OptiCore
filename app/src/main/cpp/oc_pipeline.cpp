@@ -542,6 +542,188 @@ namespace oc {
         }
     }
 
+        // ---- 相似变换对齐（平移 + 旋转 + 缩放）----
+        // 纯平移在转手腕、前后挪时会留下错位。这里用金字塔 LK 估一个
+        // 4 参数相似变换：q = A·(p−c) + c + t，A = [[1+a, −b], [b, 1+a]]。
+        struct Sim {
+            float a = 0.f, b = 0.f, tx = 0.f, ty = 0.f;
+            bool ok = false;
+        };
+
+        static void down2(const std::vector<uint8_t> &in, int w, int h,
+                          std::vector<uint8_t> &out, int &ow, int &oh) {
+            ow = w / 2;
+            oh = h / 2;
+            if (ow < 8 || oh < 8) { ow = 0; oh = 0; return; }
+            out.resize((size_t) ow * oh);
+            for (int y = 0; y < oh; ++y) {
+                const uint8_t *r0 = in.data() + (size_t) (y * 2) * w;
+                const uint8_t *r1 = in.data() + (size_t) (y * 2 + 1) * w;
+                uint8_t *o = out.data() + (size_t) y * ow;
+                for (int x = 0; x < ow; ++x) {
+                    o[x] = (uint8_t) ((r0[x * 2] + r0[x * 2 + 1] + r1[x * 2] + r1[x * 2 + 1]) >> 2);
+                }
+            }
+        }
+
+        static inline float bilv(const std::vector<uint8_t> &im, int w, int h, float x, float y) {
+            if (x < 0.f) x = 0.f; else if (x > w - 1.001f) x = w - 1.001f;
+            if (y < 0.f) y = 0.f; else if (y > h - 1.001f) y = h - 1.001f;
+            int x0 = (int) x, y0 = (int) y;
+            float fx = x - x0, fy = y - y0;
+            const uint8_t *p = im.data() + (size_t) y0 * w + x0;
+            float v0 = p[0] * (1.f - fx) + p[1] * fx;
+            float v1 = p[w] * (1.f - fx) + p[w + 1] * fx;
+            return v0 * (1.f - fy) + v1 * fy;
+        }
+
+        static inline float bilp(const uint8_t *base, int stride, float x, float y,
+                                 int clampW, int clampH) {
+            if (x < 0.f) x = 0.f; else if (x > clampW - 1.001f) x = clampW - 1.001f;
+            if (y < 0.f) y = 0.f; else if (y > clampH - 1.001f) y = clampH - 1.001f;
+            int x0 = (int) x, y0 = (int) y;
+            float fx = x - x0, fy = y - y0;
+            const uint8_t *r0 = base + (size_t) y0 * stride + x0;
+            const uint8_t *r1 = r0 + stride;
+            float v0 = r0[0] * (1.f - fx) + r0[1] * fx;
+            float v1 = r1[0] * (1.f - fx) + r1[1] * fx;
+            return v0 * (1.f - fy) + v1 * fy;
+        }
+
+        static bool solve4(float H[4][4], float g[4], float x[4]) {
+            float m[4][5];
+            for (int i = 0; i < 4; ++i) {
+                for (int j = 0; j < 4; ++j) m[i][j] = H[i][j];
+                m[i][4] = g[i];
+                m[i][i] += 1e-3f;          // 阻尼，避免纹理单一处矩阵病态
+            }
+            for (int c = 0; c < 4; ++c) {
+                int piv = c;
+                for (int r = c + 1; r < 4; ++r)
+                    if (std::fabs(m[r][c]) > std::fabs(m[piv][c])) piv = r;
+                if (std::fabs(m[piv][c]) < 1e-6f) return false;
+                if (piv != c) for (int j = 0; j < 5; ++j) std::swap(m[c][j], m[piv][j]);
+                const float inv = 1.f / m[c][c];
+                for (int j = c; j < 5; ++j) m[c][j] *= inv;
+                for (int r = 0; r < 4; ++r) {
+                    if (r == c) continue;
+                    const float f = m[r][c];
+                    if (f == 0.f) continue;
+                    for (int j = c; j < 5; ++j) m[r][j] -= f * m[c][j];
+                }
+            }
+            for (int i = 0; i < 4; ++i) x[i] = m[i][4];
+            return true;
+        }
+
+        // 输入是 1/4 分辨率亮度，输出参数也在该尺度
+        static Sim estimate_sim(const std::vector<uint8_t> &ref0,
+                                const std::vector<uint8_t> &cur0, int w, int h) {
+            Sim s;
+            if (w < 32 || h < 32) return s;
+
+            std::vector<uint8_t> rp[3], cp[3];
+            int rw[3] = {w, 0, 0}, rh[3] = {h, 0, 0};
+            rp[0] = ref0;
+            cp[0] = cur0;
+            int levels = 1;
+            for (int l = 1; l < 3; ++l) {
+                int nw = 0, nh = 0, nw2 = 0, nh2 = 0;
+                std::vector<uint8_t> tr, tc;
+                down2(rp[l - 1], rw[l - 1], rh[l - 1], tr, nw, nh);
+                if (nw == 0) break;
+                down2(cp[l - 1], rw[l - 1], rh[l - 1], tc, nw2, nh2);
+                if (nw2 != nw || nh2 != nh) break;
+                rp[l] = std::move(tr);
+                cp[l] = std::move(tc);
+                rw[l] = nw;
+                rh[l] = nh;
+                levels = l + 1;
+            }
+
+            float a = 0.f, b = 0.f, tx = 0.f, ty = 0.f;
+            for (int l = levels - 1; l >= 0; --l) {
+                if (l != levels - 1) { tx *= 2.f; ty *= 2.f; }
+                const std::vector<uint8_t> &R = rp[l];
+                const std::vector<uint8_t> &C = cp[l];
+                const int LW = rw[l], LH = rh[l];
+                const float cx = LW * 0.5f, cy = LH * 0.5f;
+                const int margin = 8;
+                const int step = (int) std::max(2.0, std::sqrt((double) LW * LH / 6000.0));
+                for (int it = 0; it < 10; ++it) {
+                    float H[4][4] = {{0.f}};
+                    float g[4] = {0.f, 0.f, 0.f, 0.f};
+                    int used = 0;
+                    for (int y = margin; y < LH - margin; y += step) {
+                        const uint8_t *rrow = R.data() + (size_t) y * LW;
+                        for (int x = margin; x < LW - margin; x += step) {
+                            const float px = x - cx, py = y - cy;
+                            const float qx = (1.f + a) * px - b * py + cx + tx;
+                            const float qy = b * px + (1.f + a) * py + cy + ty;
+                            if (qx < 1.f || qy < 1.f || qx > LW - 2.f || qy > LH - 2.f) continue;
+                            const float ic = bilv(C, LW, LH, qx, qy);
+                            const float r = rrow[x] - ic;
+                            const float gx = (bilv(C, LW, LH, qx + 1.f, qy) - bilv(C, LW, LH, qx - 1.f, qy)) * 0.5f;
+                            const float gy = (bilv(C, LW, LH, qx, qy + 1.f) - bilv(C, LW, LH, qx, qy - 1.f)) * 0.5f;
+                            if (std::fabs(gx) + std::fabs(gy) < 2.f) continue;   // 平坦区不给约束
+                            const float J[4] = {
+                                    -(gx * px + gy * py),      // ∂r/∂a
+                                    gx * py - gy * px,         // ∂r/∂b
+                                    -gx,                       // ∂r/∂tx
+                                    -gy                        // ∂r/∂ty
+                            };
+                            // Huber 权重，抑制运动物体与高光边缘的离群点
+                            const float ar = std::fabs(r);
+                            const float wt = ar < 12.f ? 1.f : 12.f / ar;
+                            for (int i = 0; i < 4; ++i) {
+                                for (int j = 0; j < 4; ++j) H[i][j] += wt * J[i] * J[j];
+                                g[i] += wt * J[i] * r;
+                            }
+                            used++;
+                        }
+                    }
+                    if (used < 200) break;
+                    float d[4];
+                    if (!solve4(H, g, d)) break;
+                    a -= d[0];
+                    b -= d[1];
+                    tx -= d[2];
+                    ty -= d[3];
+                    if (std::fabs(d[0]) < 1e-4f && std::fabs(d[1]) < 1e-4f &&
+                        std::fabs(d[2]) < 0.02f && std::fabs(d[3]) < 0.02f)
+                        break;
+                }
+            }
+
+            // 离谱就丢掉：宁可只做平移，也不能把画面撕开
+            if (std::fabs(a) > 0.22f || std::fabs(b) > 0.22f ||
+                std::fabs(tx) > w * 0.25f || std::fabs(ty) > h * 0.25f) {
+                return s;
+            }
+            s.a = a; s.b = b; s.tx = tx; s.ty = ty;
+            s.ok = true;
+            return s;
+        }
+
+
+        // 双线性取 Y、最近邻取 UV，返回线性化前的 0..1 sRGB
+        static inline void sample_yuv(const uint8_t *Y, const uint8_t *U, const uint8_t *V,
+                                      int w, int h, int yStride, int uvStride, int uvPix,
+                                      float qx, float qy, float o[3]) {
+            const float yy = bilp(Y, yStride, qx, qy, w, h);
+            int cxp = (int) (qx * 0.5f);
+            int cyp = (int) (qy * 0.5f);
+            const int cw = w / 2, ch = h / 2;
+            if (cxp < 0) cxp = 0; else if (cxp >= cw) cxp = cw - 1;
+            if (cyp < 0) cyp = 0; else if (cyp >= ch) cyp = ch - 1;
+            const int ui = cxp * uvPix;
+            const float u = U[(size_t) cyp * uvStride + ui] - 128.f;
+            const float v = V[(size_t) cyp * uvStride + ui] - 128.f;
+            o[0] = clampf((yy - 16.f) * 1.164f + 1.793f * v, 0.f, 255.f) / 255.f;
+            o[1] = clampf((yy - 16.f) * 1.164f - 0.213f * u - 0.533f * v, 0.f, 255.f) / 255.f;
+            o[2] = clampf((yy - 16.f) * 1.164f + 2.112f * u, 0.f, 255.f) / 255.f;
+        }
+
     void stack_begin(int w, int h) {
         std::lock_guard<std::mutex> lock(gLock);
         gStack.w = w;
@@ -566,6 +748,8 @@ namespace oc {
         int hw = 0, hh = 0;
         int dx = 0, dy = 0;
         quarter_luma(Y, w, h, yStride, curLuma, hw, hh);
+        float sa = 0.f, sb = 0.f, stx = 0.f, sty = 0.f;
+        bool useSim = false;
         if (hw > 0) {
             if (gStack.refLuma.size() != curLuma.size()) {
                 gStack.refLuma = curLuma;
@@ -574,29 +758,55 @@ namespace oc {
             } else {
                 best_shift(gStack.refLuma, curLuma, hw, hh, 4, dx, dy);
                 dx *= 4; dy *= 4;                 // 1/4 分辨率 → 全分辨率
+                // 在平移结果之上估旋转与缩放；纯平移能覆盖时就不多付双线性的钱
+                Sim sim = estimate_sim(gStack.refLuma, curLuma, hw, hh);
+                if (sim.ok) {
+                    useSim = std::fabs(sim.a) > 0.0015f || std::fabs(sim.b) > 0.0015f;
+                    sa = sim.a;
+                    sb = sim.b;
+                    stx = sim.tx * 4.f;
+                    sty = sim.ty * 4.f;
+                    if (!useSim) { dx = (int) std::lround(stx); dy = (int) std::lround(sty); }
+                    else { dx = 0; dy = 0; }
+                }
                 gStack.lastDx = dx;
                 gStack.lastDy = dy;
             }
         }
 
+        const float cx = w * 0.5f, cy = h * 0.5f;
         for (int y = 0; y < h; ++y) {
-            int sy = y + dy;
-            if (sy < 0) sy = 0; else if (sy >= h) sy = h - 1;
-            const uint8_t *yrow = Y + (size_t) sy * yStride;
-            const uint8_t *urow = U + (size_t) (sy >> 1) * uvStride;
-            const uint8_t *vrow = V + (size_t) (sy >> 1) * uvStride;
             float *orow = gStack.acc.data() + (size_t) y * w * 3;
-            for (int x = 0; x < w; ++x) {
-                int sx = x + dx;
-                if (sx < 0) sx = 0; else if (sx >= w) sx = w - 1;
-                int ui = (sx >> 1) * uvPixelStride;
-                int yy = yrow[sx];
-                float R = clampf((yy - 16.f) * 1.164f + 1.793f * (vrow[ui] - 128.f), 0.f, 255.f) / 255.f;
-                float G = clampf((yy - 16.f) * 1.164f - 0.213f * (urow[ui] - 128.f) - 0.533f * (vrow[ui] - 128.f), 0.f, 255.f) / 255.f;
-                float B = clampf((yy - 16.f) * 1.164f + 2.112f * (urow[ui] - 128.f), 0.f, 255.f) / 255.f;
-                orow[x * 3 + 0] += srgb_decode(R);
-                orow[x * 3 + 1] += srgb_decode(G);
-                orow[x * 3 + 2] += srgb_decode(B);
+            if (useSim) {
+                const float py = y - cy;
+                for (int x = 0; x < w; ++x) {
+                    const float px = x - cx;
+                    const float qx = (1.f + sa) * px - sb * py + cx + stx;
+                    const float qy = sb * px + (1.f + sa) * py + cy + sty;
+                    float c[3];
+                    sample_yuv(Y, U, V, w, h, yStride, uvStride, uvPixelStride, qx, qy, c);
+                    orow[x * 3 + 0] += srgb_decode(c[0]);
+                    orow[x * 3 + 1] += srgb_decode(c[1]);
+                    orow[x * 3 + 2] += srgb_decode(c[2]);
+                }
+            } else {
+                int sy = y + dy;
+                if (sy < 0) sy = 0; else if (sy >= h) sy = h - 1;
+                const uint8_t *yrow = Y + (size_t) sy * yStride;
+                const uint8_t *urow = U + (size_t) (sy >> 1) * uvStride;
+                const uint8_t *vrow = V + (size_t) (sy >> 1) * uvStride;
+                for (int x = 0; x < w; ++x) {
+                    int sx = x + dx;
+                    if (sx < 0) sx = 0; else if (sx >= w) sx = w - 1;
+                    int ui = (sx >> 1) * uvPixelStride;
+                    int yy = yrow[sx];
+                    float R = clampf((yy - 16.f) * 1.164f + 1.793f * (vrow[ui] - 128.f), 0.f, 255.f) / 255.f;
+                    float G = clampf((yy - 16.f) * 1.164f - 0.213f * (urow[ui] - 128.f) - 0.533f * (vrow[ui] - 128.f), 0.f, 255.f) / 255.f;
+                    float B = clampf((yy - 16.f) * 1.164f + 2.112f * (urow[ui] - 128.f), 0.f, 255.f) / 255.f;
+                    orow[x * 3 + 0] += srgb_decode(R);
+                    orow[x * 3 + 1] += srgb_decode(G);
+                    orow[x * 3 + 2] += srgb_decode(B);
+                }
             }
         }
         gStack.n++;
@@ -628,6 +838,24 @@ namespace oc {
         gHdr.qh = h / 4;
     }
 
+    // 亮度归一：不同曝光的帧直接算 SAD 会把"曝光差"当成"位移"，
+    // 先拉到同一均值与标准差，匹配只反映结构。
+    static void norm_luma(std::vector<uint8_t> &v) {
+        if (v.empty()) return;
+        double sum = 0, sum2 = 0;
+        for (uint8_t p : v) { sum += p; sum2 += (double) p * p; }
+        const double n = (double) v.size();
+        const double mean = sum / n;
+        double var = sum2 / n - mean * mean;
+        if (var < 1.0) var = 1.0;
+        const double sd = std::sqrt(var);
+        const double k = 48.0 / sd;
+        for (uint8_t &p : v) {
+            int q = (int) std::lround(128.0 + (p - mean) * k);
+            p = (uint8_t) (q < 0 ? 0 : (q > 255 ? 255 : q));
+        }
+    }
+
     void hdr_add(const uint8_t *Y, const uint8_t *U, const uint8_t *V,
                  int w, int h, int yStride, int uvStride, int uvPixelStride, float gain) {
         std::lock_guard<std::mutex> lock(gLock);
@@ -636,7 +864,10 @@ namespace oc {
         std::vector<uint8_t> curLuma;
         int qw = 0, qh = 0;
         int dx = 0, dy = 0;
+        float sa = 0.f, sb = 0.f, stx = 0.f, sty = 0.f;
+        bool useSim = false;
         quarter_luma(Y, w, h, yStride, curLuma, qw, qh);
+        if (qw > 0) norm_luma(curLuma);
         if (qw > 0) {
             if (gHdr.refLuma.size() != curLuma.size()) {
                 gHdr.refLuma = curLuma;
@@ -645,33 +876,50 @@ namespace oc {
             } else {
                 best_shift(gHdr.refLuma, curLuma, qw, qh, 4, dx, dy);
                 dx *= 4; dy *= 4;
+                Sim sim = estimate_sim(gHdr.refLuma, curLuma, qw, qh);
+                if (sim.ok) {
+                    useSim = std::fabs(sim.a) > 0.0015f || std::fabs(sim.b) > 0.0015f;
+                    sa = sim.a; sb = sim.b;
+                    stx = sim.tx * 4.f; sty = sim.ty * 4.f;
+                    if (!useSim) { dx = (int) std::lround(stx); dy = (int) std::lround(sty); }
+                    else { dx = 0; dy = 0; }
+                }
             }
         }
 
         const float g = gain <= 0.f ? 1.f : gain;
+        const float cx = w * 0.5f, cy = h * 0.5f;
         for (int y = 0; y < h; ++y) {
-            int sy = y + dy;
-            if (sy < 0) sy = 0; else if (sy >= h) sy = h - 1;
-            const uint8_t *yrow = Y + (size_t) sy * yStride;
-            const uint8_t *urow = U + (size_t) (sy >> 1) * uvStride;
-            const uint8_t *vrow = V + (size_t) (sy >> 1) * uvStride;
             float *orow = gHdr.acc.data() + (size_t) y * w * 3;
             float *wrow = gHdr.wsum.data() + (size_t) y * w;
+            const float py = y - cy;
             for (int x = 0; x < w; ++x) {
-                int sx = x + dx;
-                if (sx < 0) sx = 0; else if (sx >= w) sx = w - 1;
-                int ui = (sx >> 1) * uvPixelStride;
-                int yy = yrow[sx];
-                float R = clampf((yy - 16.f) * 1.164f + 1.793f * (vrow[ui] - 128.f), 0.f, 255.f) / 255.f;
-                float G = clampf((yy - 16.f) * 1.164f - 0.213f * (urow[ui] - 128.f) - 0.533f * (vrow[ui] - 128.f), 0.f, 255.f) / 255.f;
-                float B = clampf((yy - 16.f) * 1.164f + 2.112f * (urow[ui] - 128.f), 0.f, 255.f) / 255.f;
-                float lr = srgb_decode(R) * g;
-                float lg = srgb_decode(G) * g;
-                float lb = srgb_decode(B) * g;
-                float L = 0.2126f * lr + 0.7152f * lg + 0.0722f * lb;
+                float c[3];
+                if (useSim) {
+                    const float px = x - cx;
+                    const float qx = (1.f + sa) * px - sb * py + cx + stx;
+                    const float qy = sb * px + (1.f + sa) * py + cy + sty;
+                    sample_yuv(Y, U, V, w, h, yStride, uvStride, uvPixelStride, qx, qy, c);
+                } else {
+                    int sx = x + dx;
+                    int sy = y + dy;
+                    if (sx < 0) sx = 0; else if (sx >= w) sx = w - 1;
+                    if (sy < 0) sy = 0; else if (sy >= h) sy = h - 1;
+                    const int ui = (sx >> 1) * uvPixelStride;
+                    const int yy = Y[(size_t) sy * yStride + sx];
+                    const int uu = U[(size_t) (sy >> 1) * uvStride + ui];
+                    const int vv = V[(size_t) (sy >> 1) * uvStride + ui];
+                    c[0] = clampf((yy - 16.f) * 1.164f + 1.793f * (vv - 128.f), 0.f, 255.f) / 255.f;
+                    c[1] = clampf((yy - 16.f) * 1.164f - 0.213f * (uu - 128.f) - 0.533f * (vv - 128.f), 0.f, 255.f) / 255.f;
+                    c[2] = clampf((yy - 16.f) * 1.164f + 2.112f * (uu - 128.f), 0.f, 255.f) / 255.f;
+                }
+                const float lr = srgb_decode(c[0]) * g;
+                const float lg = srgb_decode(c[1]) * g;
+                const float lb = srgb_decode(c[2]) * g;
+                const float L = 0.2126f * lr + 0.7152f * lg + 0.0722f * lb;
                 // 钟形权重：0.18 中灰附近最高，0 与 1 两端几乎为 0
-                float t = (L - 0.18f) / 0.30f;
-                float wgt = expf(-t * t) + 0.015f;
+                const float t = (L - 0.18f) / 0.30f;
+                const float wgt = expf(-t * t) + 0.015f;
                 orow[x * 3 + 0] += lr * wgt;
                 orow[x * 3 + 1] += lg * wgt;
                 orow[x * 3 + 2] += lb * wgt;
