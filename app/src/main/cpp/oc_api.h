@@ -1,0 +1,45 @@
+// OptiCore 光学核心 — flat native API surface used by the JNI bridge.
+#ifndef OPTICORE_API_H
+#define OPTICORE_API_H
+
+#include <cstdint>
+
+namespace oc {
+
+struct OcTail {
+    float gains[3];
+    float ccm[9];
+    float exposure;    // linear multiplier
+    float contrast;    // -1..1
+    float saturation;  // 0..2
+    float temp;        // -1..1
+    float tint;        // -1..1
+    float sharpen;     // 0..2
+    const float *lut;
+    int lutSize;
+};
+
+bool process_yuv(const uint8_t *Y, const uint8_t *U, const uint8_t *V,
+                 int w, int h, int yStride, int uvStride, int uvPixelStride,
+                 uint8_t *rgba, const OcTail &tail, bool keepLinear);
+
+bool process_raw(const uint16_t *raw, int w, int h, int rowStrideBytes, int cfa,
+                 float black, float white, uint8_t *rgba, const OcTail &tail,
+                 bool keepLinear);
+
+void histogram(const uint8_t *rgba, int w, int h, int32_t *bins);
+
+void bake_preset(int id, int size, float *out);
+
+void set_metadata(const float *colorMatrix, const float *asShotNeutral);
+
+bool write_dng_cached(const char *path);
+
+void stack_begin(int w, int h);
+void stack_add(const uint8_t *Y, const uint8_t *U, const uint8_t *V,
+               int w, int h, int yStride, int uvStride, int uvPixelStride);
+bool stack_finish(uint8_t *rgba, const OcTail &tail, bool keepLinear);
+
+} // namespace oc
+
+#endif // OPTICORE_API_H
