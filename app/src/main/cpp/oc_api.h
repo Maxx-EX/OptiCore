@@ -35,6 +35,8 @@ void bake_preset(int id, int size, float *out);
 
 void set_metadata(const float *colorMatrix, const float *asShotNeutral);
 
+void set_dng_meta(int orientation, double exposureSec, int iso, const char *model);
+
 bool write_dng_cached(const char *path);
 
 void stack_begin(int w, int h);

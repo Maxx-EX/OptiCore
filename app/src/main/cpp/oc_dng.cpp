@@ -68,6 +68,18 @@ namespace oc {
             return e;
         }
 
+        // 写成 1/x 的形式：tag 值 = 1/d
+        Entry e_rational_inv(uint16_t tag, const float *vals, int n) {
+            Entry e(tag, T_RATIONAL, (uint32_t) n);
+            for (int i = 0; i < n; ++i) {
+                uint32_t d = (uint32_t) (vals[i] + 0.5f);
+                if (d == 0) d = 1;
+                put32(e.data, 1u);
+                put32(e.data, d);
+            }
+            return e;
+        }
+
         Entry e_rational(uint16_t tag, const float *vals, int n) {
             Entry e(tag, T_RATIONAL, (uint32_t) n);
             for (int i = 0; i < n; ++i) {
@@ -108,7 +120,7 @@ namespace oc {
 
         ifd.push_back(e_ascii(271, "null-sect"));            // Make
         ifd.push_back(e_ascii(272, "OptiCore"));             // Model
-        ifd.push_back(e_short(274, {1}));                    // Orientation
+        ifd.push_back(e_short(274, {(uint16_t) img.orientation})); // Orientation
 
         char dt[32];
         time_t now = time(nullptr);
@@ -117,7 +129,24 @@ namespace oc {
 
         ifd.push_back(e_short(50706, {1, 4, 0, 0}));         // DNGVersion
         ifd.push_back(e_short(50707, {1, 1, 0, 0}));         // BackwardVersion
-        ifd.push_back(e_ascii(50708, "OptiCore 1.0 / Optical Core")); // UniqueCameraModel
+        // 机型写进 UniqueCameraModel：不同机器混在一个图库里时，读图软件才能分开做相机校准
+        std::string ucm = "OptiCore 1.0 / Optical Core";
+        if (!img.cameraModel.empty()) ucm += " (" + img.cameraModel + ")";
+        ifd.push_back(e_ascii(50708, ucm.c_str()));
+
+        // 曝光与 ISO 交给 DNG，第三方软件才能正确推算亮度与降噪强度
+        if (img.exposureSec > 0.0) {
+            float et[1];
+            if (img.exposureSec >= 0.5) {
+                et[0] = (float) img.exposureSec;
+                ifd.push_back(e_rational(33434, et, 1));
+            } else {
+                // 短曝光写成 1/n 的形式，和相机厂商的习惯一致
+                et[0] = 1.f / (float) img.exposureSec;
+                ifd.push_back(e_rational_inv(33434, et, 1));
+            }
+        }
+        if (img.iso > 0) ifd.push_back(e_short(34855, {(uint16_t) img.iso}));
 
         // ColorMatrix1: DNG stores XYZ->camera. Our CCM is camera->XYZ, so invert.
         const float *m = img.colorMatrix;

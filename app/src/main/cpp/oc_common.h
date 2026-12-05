@@ -4,6 +4,7 @@
 #define OPTICORE_COMMON_H
 
 #include <cstdint>
+#include <string>
 #include <cstddef>
 #include <cmath>
 
@@ -16,6 +17,10 @@ struct LinearImage {
     float colorMatrix[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
     float asShotNeutral[3] = {1.f, 1.f, 1.f};
     int whiteLevel = 65535;
+    int orientation = 1;        // TIFF 方向码，1/3/6/8
+    double exposureSec = 0.0;   // 曝光时间（秒），给 33434
+    int iso = 0;                // 34855
+    std::string cameraModel;    // 50708 里带机型，读图软件才分得清是哪台机器
 };
 
 // Holds the linear result of the most recent still-frame decode so that the

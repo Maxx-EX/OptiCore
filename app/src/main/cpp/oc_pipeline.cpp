@@ -627,6 +627,14 @@ namespace oc {
         set_linear_metadata(cm, asn);
     }
 
+    void set_dng_meta(int orientation, double exposureSec, int iso, const char *model) {
+        std::lock_guard<std::mutex> lock(gLock);
+        gLinear.orientation = orientation > 0 ? orientation : 1;
+        gLinear.exposureSec = exposureSec;
+        gLinear.iso = iso;
+        gLinear.cameraModel = model ? model : "";
+    }
+
     bool write_dng_cached(const char *path) {
         std::lock_guard<std::mutex> lock(gLock);
         if (!gLinear.data) return false;

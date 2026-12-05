@@ -145,7 +145,9 @@ Java_com_nullsec_opticore_core_Native_histogram(JNIEnv *env, jobject,
 
 JNIEXPORT jboolean JNICALL
 Java_com_nullsec_opticore_core_Native_writeDng(JNIEnv *env, jobject,
-                                               jstring path, jfloatArray ccm, jfloatArray asn) {
+                                               jstring path, jfloatArray ccm, jfloatArray asn,
+                                               jint orientation, jdouble exposureSec, jint iso,
+                                               jstring model) {
     const char *cpath = env->GetStringUTFChars(path, nullptr);
     if (!cpath) return JNI_FALSE;
     if (ccm) {
@@ -156,6 +158,9 @@ Java_com_nullsec_opticore_core_Native_writeDng(JNIEnv *env, jobject,
         jfloat *a = env->GetFloatArrayElements(asn, nullptr);
         if (a) { oc::set_metadata(nullptr, a); env->ReleaseFloatArrayElements(asn, a, JNI_ABORT); }
     }
+    const char *cmodel = model ? env->GetStringUTFChars(model, nullptr) : nullptr;
+    oc::set_dng_meta(orientation, exposureSec, iso, cmodel ? cmodel : "");
+    if (cmodel) env->ReleaseStringUTFChars(model, cmodel);
     bool ok = oc::write_dng_cached(cpath);
     env->ReleaseStringUTFChars(path, cpath);
     return ok ? JNI_TRUE : JNI_FALSE;

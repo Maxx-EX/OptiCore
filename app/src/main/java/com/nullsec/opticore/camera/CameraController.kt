@@ -931,7 +931,18 @@ class CameraController(private val ctx: Context) {
                     1f / gains[1].coerceAtLeast(1e-4f),
                     1f / gains[2].coerceAtLeast(1e-4f)
                 )
-                Native.writeDng(dng.absolutePath, camToXyz, asn)
+                // 方向码按 deg 换算成 TIFF：0°→1、90°→6、180°→3、270°→8
+                val orient = when (deg) {
+                    90 -> 6
+                    180 -> 3
+                    270 -> 8
+                    else -> 1
+                }
+                Native.writeDng(
+                    dng.absolutePath, camToXyz, asn,
+                    orient, lastExposure / 1_000_000_000.0, lastIso,
+                    android.os.Build.MODEL ?: ""
+                )
                 com.nullsec.opticore.core.Storage.publish(
                     ctx, dng, "OC_${com.nullsec.opticore.core.Storage.stamp()}.dng", "image/x-adobe-dng"
                 )

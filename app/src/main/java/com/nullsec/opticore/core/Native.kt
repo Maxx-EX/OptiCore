@@ -38,7 +38,10 @@ object Native {
 
     external fun histogram(rgba: ByteBuffer, width: Int, height: Int, bins: IntArray)
 
-    external fun writeDng(path: String, ccm: FloatArray, asShotNeutral: FloatArray): Boolean
+    external fun writeDng(
+        path: String, ccm: FloatArray, asShotNeutral: FloatArray,
+        orientation: Int, exposureSec: Double, iso: Int, model: String
+    ): Boolean
 
     external fun stackBegin(width: Int, height: Int)
 
