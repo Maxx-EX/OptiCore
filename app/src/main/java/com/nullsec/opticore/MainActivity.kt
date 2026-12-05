@@ -119,6 +119,7 @@ class MainActivity : Activity() {
     private var softGlow = 0.2f
     private var vig = 0.18f
     private var bokeh = 0f
+    private var denoise = 0.35f
     private var zebraTh = 0.95f
 
     /**
@@ -734,6 +735,13 @@ class MainActivity : Activity() {
         deck.layoutParams = lp
     }
 
+    private fun denoiseLabel(): String = when {
+        denoise < 0.05f -> "降噪 关"
+        denoise < 0.5f -> "降噪 低"
+        denoise < 0.85f -> "降噪 中"
+        else -> "降噪 高"
+    }
+
     private fun buildPanel() {
         val headRow = row()
         headRow.addView(toggle("收起面板", false) { togglePanel() })
@@ -742,6 +750,20 @@ class MainActivity : Activity() {
         val domainRow = row()
         domainRow.addView(toggle("RAW16", rawMode) { on -> toggleRaw(on) })
         domainRow.addView(toggle("DNG 直出", wantDng) { on -> wantDng = on })
+        domainRow.addView(toggle(denoiseLabel(), denoise > 0.001f) {
+            denoise = when {
+                denoise < 0.05f -> 0.35f
+                denoise < 0.5f -> 0.7f
+                denoise < 0.85f -> 1f
+                else -> 0f
+            }
+            controller?.denoise = denoise
+            panel.removeAllViews()
+            buildPanel()
+            wrapPanelRows()
+            panel.requestLayout()
+            toast(if (denoise > 0.001f) "色度降噪：" + denoiseLabel().removePrefix("降噪 ") else "色度降噪已关闭")
+        })
         panel.addView(domainRow)
 
         panel.addView(sectionTitle("分辨率"))
@@ -1031,6 +1053,7 @@ class MainActivity : Activity() {
 
     /** 按模式把整组外观参数下发到取景，成片读同一组值，做到所见即所得。 */
     private fun applyLook() {
+        controller?.denoise = denoise
         when (mode) {
             Mode.PORTRAIT -> {
                 preview.beauty = beauty

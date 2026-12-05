@@ -826,6 +826,73 @@ namespace oc {
         HdrBuf gHdr;
     }
 
+    // --------------------------------------------------------- 色度降噪
+    // 4:2:0 采样出来的色噪是低频大块彩斑，比亮度噪点更扎眼，但它几乎不带
+    // 细节信息，可以放心糊。用亮度做引导：亮度差大的邻居不参与，避免把
+    // 彩色边缘（红花、蓝衣）一起抹成灰。
+    static inline void rgb2ycc(float r, float g, float b, float &y, float &cb, float &cr) {
+        y = 0.299f * r + 0.587f * g + 0.114f * b;
+        cb = -0.168736f * r - 0.331264f * g + 0.5f * b;
+        cr = 0.5f * r - 0.418688f * g - 0.081312f * b;
+    }
+
+    static inline void ycc2rgb(float y, float cb, float cr, float &r, float &g, float &b) {
+        r = y + 1.402f * cr;
+        g = y - 0.344136f * cb - 0.714136f * cr;
+        b = y + 1.772f * cb;
+    }
+
+    void denoise_pass(uint8_t *rgba, int w, int h, float sigma) {
+        if (sigma <= 0.f || w < 3 || h < 3) return;
+        std::vector<uint8_t> src((size_t) w * h * 4);
+        std::memcpy(src.data(), rgba, src.size());
+        const float inv2s2 = 1.f / (2.f * sigma * sigma);
+        for (int y = 0; y < h; ++y) {
+            const int y0 = y > 0 ? y - 1 : 0;
+            const int y1 = y + 1 < h ? y + 1 : h - 1;
+            uint8_t *orow = rgba + (size_t) y * w * 4;
+            for (int x = 0; x < w; ++x) {
+                const int x0 = x > 0 ? x - 1 : 0;
+                const int x1 = x + 1 < w ? x + 1 : w - 1;
+                const uint8_t *p = src.data() + ((size_t) y * w + x) * 4;
+                float py, pcb, pcr;
+                rgb2ycc(p[0] / 255.f, p[1] / 255.f, p[2] / 255.f, py, pcb, pcr);
+                float scb = 0.f, scr = 0.f, sw = 0.f;
+                for (int yy = y0; yy <= y1; ++yy) {
+                    const uint8_t *row = src.data() + (size_t) yy * w * 4;
+                    for (int xx = x0; xx <= x1; ++xx) {
+                        const uint8_t *q = row + (size_t) xx * 4;
+                        float qy, qcb, qcr;
+                        rgb2ycc(q[0] / 255.f, q[1] / 255.f, q[2] / 255.f, qy, qcb, qcr);
+                        const float dy = qy - py;
+                        const float wgt = expf(-dy * dy * inv2s2);
+                        scb += qcb * wgt;
+                        scr += qcr * wgt;
+                        sw += wgt;
+                    }
+                }
+                if (sw < 1e-6f) continue;
+                const float ncb = scb / sw, ncr = scr / sw;
+                float r, g, b;
+                ycc2rgb(py, ncb, ncr, r, g, b);
+                orow[x * 4 + 0] = (uint8_t) clampf(r * 255.f, 0.f, 255.f);
+                orow[x * 4 + 1] = (uint8_t) clampf(g * 255.f, 0.f, 255.f);
+                orow[x * 4 + 2] = (uint8_t) clampf(b * 255.f, 0.f, 255.f);
+            }
+        }
+    }
+
+    bool denoise_apply(uint8_t *rgba, int w, int h, float strength) {
+        std::lock_guard<std::mutex> lock(gLock);
+        if (!rgba || strength <= 0.001f) return false;
+        const float k = strength > 1.f ? 1.f : strength;
+        // 强度换 sigma：越强越容许亮度差大的邻居参与，色块抹得越平
+        const float sigma = 0.012f + 0.075f * k;
+        denoise_pass(rgba, w, h, sigma);
+        if (k > 0.6f) denoise_pass(rgba, w, h, sigma);
+        return true;
+    }
+
     // ------------------------------------------------------- 单摄分层虚化
     // 没有深度图，只有肤色掩膜 + 圆盘采样。边缘一定会破，所以强度可调、
     // 混合上限压到 0.92，宁可虚化不够也不出"贴纸感"。

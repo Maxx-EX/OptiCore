@@ -95,6 +95,8 @@ class CameraController(private val ctx: Context) {
     var hdr = false
     /** 人像虚化强度 0..1，成片在原生层按肤色掩膜糊背景。 */
     var bokeh = 0f
+    /** 色度降噪强度 0..1，成片在原生层做亮度引导的 3×3 色度平均。 */
+    var denoise = 0f
     var faceCount = 0
         private set
 
@@ -866,10 +868,10 @@ class CameraController(private val ctx: Context) {
         ccm: FloatArray, gains: FloatArray,
         onDone: (String) -> Unit, onFail: (String) -> Unit
     ) {
-        // 人像虚化在写成位图之前做，仍是原生 RGBA 直接缓冲，不额外拷贝
-        if (bokeh > 0.001f && !wantDng) {
-            runCatching { Native.bokeh(out, w, h, bokeh) }
-        }
+        // 顺序有讲究：先降噪再虚化，否则噪点会被圆盘采样摊成一片彩色雾。
+        // 两者都只作用于 8 位 RGBA 预览成片，DNG 走的是另一条线性缓存，不受影响。
+        if (denoise > 0.001f) runCatching { Native.denoise(out, w, h, denoise) }
+        if (bokeh > 0.001f) runCatching { Native.bokeh(out, w, h, bokeh) }
         out.position(0)
         var bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         bmp.copyPixelsFromBuffer(out)
