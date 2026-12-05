@@ -1,0 +1,352 @@
+package com.nullsec.opticore.gl
+
+import android.content.Context
+import android.graphics.SurfaceTexture
+import android.opengl.GLES11Ext
+import android.opengl.GLES30
+import android.opengl.GLSurfaceView
+import android.util.Size
+import android.view.Surface
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import javax.microedition.khronos.egl.EGLConfig
+import javax.microedition.khronos.opengles.GL10
+
+/**
+ * 取景器。相机帧走 external OES 纹理，所有显示侧调色在片元着色器里完成，
+ * 直方图靠一块 160x90 的离屏 FBO 回读，不碰屏幕分辨率。
+ */
+class PreviewView(context: Context) : GLSurfaceView(context) {
+
+    interface Listener {
+        fun onSurfaceReady(surface: Surface)
+        fun onHistogram(bins: IntArray)
+    }
+
+    var listener: Listener? = null
+    val renderer = Renderer()
+
+    var previewSize: Size = Size(1280, 720)
+        set(value) {
+            field = value
+            queueEvent { renderer.setSize(value) }
+        }
+
+    // 显示侧参数，供 UI 直接改
+    @Volatile var exposure = 1f
+    @Volatile var contrast = 0f
+    @Volatile var saturation = 1f
+    @Volatile var temp = 0f
+    @Volatile var tint = 0f
+    @Volatile var peaking = false
+    @Volatile var zebra = false
+    @Volatile var zebraThreshold = 0.92f
+
+    fun setLut(lut: FloatArray?) = queueEvent { renderer.uploadLut(lut) }
+
+    init {
+        setEGLContextClientVersion(3)
+        setEGLConfigChooser(8, 8, 8, 8, 0, 0)
+        setRenderer(renderer)
+        renderMode = RENDERMODE_WHEN_DIRTY
+    }
+
+    inner class Renderer : GLSurfaceView.Renderer, SurfaceTexture.OnFrameAvailableListener {
+
+        private var cameraTex = 0
+        private var surfaceTexture: SurfaceTexture? = null
+        private var cameraSurface: Surface? = null
+
+        private var program = 0
+        private var vbo = 0
+        private var lutTex = 0
+        private var fbo = 0
+        private var fboTex = 0
+
+        private var uTexMatrix = 0
+        private var uUvScale = 0
+        private var uUvOffset = 0
+        private var uExposure = 0
+        private var uContrast = 0
+        private var uSat = 0
+        private var uTemp = 0
+        private var uTint = 0
+        private var uPeaking = 0
+        private var uZebra = 0
+        private var uZebraTh = 0
+        private var uLutOn = 0
+        private var uTexel = 0
+
+        private var size = Size(1280, 720)
+        private val texMatrix = FloatArray(16)
+        private var lutSize = 0
+
+        private val histW = 160
+        private val histH = 90
+        private var histBuf: ByteBuffer = ByteBuffer.allocateDirect(histW * histH * 4)
+            .order(ByteOrder.nativeOrder())
+        private val histBins = IntArray(1024)
+        private var lastHist = 0L
+        private var frameCount = 0
+
+        fun setSize(s: Size) {
+            size = s
+            surfaceTexture?.setDefaultBufferSize(s.width, s.height)
+        }
+
+        override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+            program = buildProgram()
+            if (program == 0) return
+
+            uTexMatrix = GLES30.glGetUniformLocation(program, "uTexMatrix")
+            uUvScale = GLES30.glGetUniformLocation(program, "uUvScale")
+            uUvOffset = GLES30.glGetUniformLocation(program, "uUvOffset")
+            uExposure = GLES30.glGetUniformLocation(program, "uExposure")
+            uContrast = GLES30.glGetUniformLocation(program, "uContrast")
+            uSat = GLES30.glGetUniformLocation(program, "uSat")
+            uTemp = GLES30.glGetUniformLocation(program, "uTemp")
+            uTint = GLES30.glGetUniformLocation(program, "uTint")
+            uPeaking = GLES30.glGetUniformLocation(program, "uPeaking")
+            uZebra = GLES30.glGetUniformLocation(program, "uZebra")
+            uZebraTh = GLES30.glGetUniformLocation(program, "uZebraTh")
+            uLutOn = GLES30.glGetUniformLocation(program, "uLutOn")
+            uTexel = GLES30.glGetUniformLocation(program, "uTexel")
+
+            val quad = floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)
+            val buf: FloatBuffer = ByteBuffer.allocateDirect(quad.size * 4)
+                .order(ByteOrder.nativeOrder()).asFloatBuffer()
+            buf.put(quad).position(0)
+            val ids = IntArray(1)
+            GLES30.glGenBuffers(1, ids, 0)
+            vbo = ids[0]
+            GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vbo)
+            GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, quad.size * 4, buf, GLES30.GL_STATIC_DRAW)
+
+            val tex = IntArray(1)
+            GLES30.glGenTextures(1, tex, 0)
+            cameraTex = tex[0]
+            GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, cameraTex)
+            GLES30.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
+            GLES30.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+            GLES30.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+            GLES30.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+
+            val st = SurfaceTexture(cameraTex)
+            st.setDefaultBufferSize(size.width, size.height)
+            st.setOnFrameAvailableListener(this)
+            surfaceTexture = st
+            cameraSurface = Surface(st)
+
+            buildHistFbo()
+            uploadLut(null)
+
+            post { listener?.onSurfaceReady(cameraSurface!!) }
+        }
+
+        private fun buildHistFbo() {
+            val ids = IntArray(2)
+            GLES30.glGenTextures(1, ids, 0)
+            fboTex = ids[0]
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, fboTex)
+            GLES30.glTexImage2D(
+                GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8, histW, histH, 0,
+                GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null
+            )
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+            GLES30.glGenFramebuffers(1, ids, 1)
+            fbo = ids[1]
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo)
+            GLES30.glFramebufferTexture2D(
+                GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
+                GLES30.GL_TEXTURE_2D, fboTex, 0
+            )
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        }
+
+        fun uploadLut(lut: FloatArray?) {
+            if (lutTex == 0) {
+                val ids = IntArray(1)
+                GLES30.glGenTextures(1, ids, 0)
+                lutTex = ids[0]
+            }
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, lutTex)
+            if (lut == null) {
+                lutSize = 0
+                return
+            }
+            val size = Math.round(Math.cbrt((lut.size / 3).toDouble())).toInt()
+            lutSize = size
+            val fb = ByteBuffer.allocateDirect(lut.size * 4)
+                .order(ByteOrder.nativeOrder()).asFloatBuffer()
+            fb.put(lut).position(0)
+            GLES30.glTexImage3D(
+                GLES30.GL_TEXTURE_3D, 0, GLES30.GL_RGB16F, size, size, size, 0,
+                GLES30.GL_RGB, GLES30.GL_FLOAT, fb
+            )
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_R, GLES30.GL_CLAMP_TO_EDGE)
+        }
+
+        override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
+            GLES30.glViewport(0, 0, width, height)
+        }
+
+        override fun onFrameAvailable(st: SurfaceTexture?) {
+            requestRender()
+        }
+
+        override fun onDrawFrame(gl: GL10?) {
+            val st = surfaceTexture ?: return
+            st.updateTexImage()
+            st.getTransformMatrix(texMatrix)
+            drawScene(0, width, height)
+            frameCount++
+            val now = System.currentTimeMillis()
+            if (now - lastHist > 140) {
+                lastHist = now
+                drawScene(fbo, histW, histH)
+                histBuf.position(0)
+                GLES30.glReadPixels(0, 0, histW, histH, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, histBuf)
+                histBuf.position(0)
+                com.nullsec.opticore.core.Native.histogram(histBuf, histW, histH, histBins)
+                val copy = histBins.copyOf()
+                post { listener?.onHistogram(copy) }
+            }
+        }
+
+        private fun drawScene(target: Int, w: Int, h: Int) {
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, target)
+            GLES30.glViewport(0, 0, w, h)
+            GLES30.glClearColor(0f, 0f, 0f, 1f)
+            GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
+
+            GLES30.glUseProgram(program)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, cameraTex)
+            GLES30.glUniform1i(GLES30.glGetUniformLocation(program, "uTex"), 0)
+
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, lutTex)
+            GLES30.glUniform1i(GLES30.glGetUniformLocation(program, "uLut"), 1)
+            GLES30.glUniform1f(uLutOn, if (lutSize > 1) 1f else 0f)
+
+            GLES30.glUniformMatrix4fv(uTexMatrix, 1, false, texMatrix, 0)
+            GLES30.glUniform1f(uExposure, exposure)
+            GLES30.glUniform1f(uContrast, contrast)
+            GLES30.glUniform1f(uSat, saturation)
+            GLES30.glUniform1f(uTemp, temp)
+            GLES30.glUniform1f(uTint, tint)
+            GLES30.glUniform1f(uPeaking, if (peaking) 1f else 0f)
+            GLES30.glUniform1f(uZebra, if (zebra) 1f else 0f)
+            GLES30.glUniform1f(uZebraTh, zebraThreshold)
+            GLES30.glUniform2f(uTexel, 1f / size.width, 1f / size.height)
+
+            val viewAspect = w.toFloat() / h.toFloat()
+            val texAspect = size.width.toFloat() / size.height.toFloat()
+            if (texAspect > viewAspect) {
+                val k = viewAspect / texAspect
+                GLES30.glUniform2f(uUvScale, k, 1f)
+                GLES30.glUniform2f(uUvOffset, (1f - k) * 0.5f, 0f)
+            } else {
+                val k = texAspect / viewAspect
+                GLES30.glUniform2f(uUvScale, 1f, k)
+                GLES30.glUniform2f(uUvOffset, 0f, (1f - k) * 0.5f)
+            }
+
+            GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vbo)
+            GLES30.glEnableVertexAttribArray(0)
+            GLES30.glVertexAttribPointer(0, 2, GLES30.GL_FLOAT, false, 8, 0)
+            GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+            GLES30.glDisableVertexAttribArray(0)
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        }
+
+        private fun buildProgram(): Int {
+            val vs = compile(GLES30.GL_VERTEX_SHADER, VERTEX_SRC)
+            val fs = compile(GLES30.GL_FRAGMENT_SHADER, FRAGMENT_SRC)
+            if (vs == 0 || fs == 0) return 0
+            val p = GLES30.glCreateProgram()
+            GLES30.glAttachShader(p, vs)
+            GLES30.glAttachShader(p, fs)
+            GLES30.glLinkProgram(p)
+            val ok = IntArray(1)
+            GLES30.glGetProgramiv(p, GLES30.GL_LINK_STATUS, ok, 0)
+            if (ok[0] == 0) {
+                android.util.Log.e("OptiCore", "link: " + GLES30.glGetProgramInfoLog(p))
+                return 0
+            }
+            return p
+        }
+
+        private fun compile(type: Int, src: String): Int {
+            val s = GLES30.glCreateShader(type)
+            GLES30.glShaderSource(s, src)
+            GLES30.glCompileShader(s)
+            val ok = IntArray(1)
+            GLES30.glGetShaderiv(s, GLES30.GL_COMPILE_STATUS, ok, 0)
+            if (ok[0] == 0) {
+                android.util.Log.e("OptiCore", "compile: " + GLES30.glGetShaderInfoLog(s))
+                return 0
+            }
+            return s
+        }
+    }
+
+    companion object {
+        private const val VERTEX_SRC = """#version 300 es
+layout(location=0) in vec2 aPos;
+uniform mat4 uTexMatrix;
+uniform vec2 uUvScale;
+uniform vec2 uUvOffset;
+out vec2 vUv;
+void main(){
+    vec2 uv0 = aPos * 0.5 + 0.5;
+    vec4 t = uTexMatrix * vec4(uv0, 0.0, 1.0);
+    vUv = t.xy * uUvScale + uUvOffset;
+    gl_Position = vec4(aPos, 0.0, 1.0);
+}
+"""
+
+        private const val FRAGMENT_SRC = """#version 300 es
+#extension GL_OES_EGL_image_external_essl3 : require
+precision mediump float;
+uniform samplerExternalOES uTex;
+uniform sampler3D uLut;
+uniform float uExposure, uContrast, uSat, uTemp, uTint;
+uniform float uPeaking, uZebra, uZebraTh, uLutOn;
+uniform vec2 uTexel;
+in vec2 vUv;
+out vec4 fragColor;
+float luma(vec3 c){ return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+void main(){
+    vec3 c = texture(uTex, vUv).rgb * uExposure;
+    c = (c - 0.5) * (1.0 + uContrast) + 0.5;
+    float y = luma(c);
+    c = mix(vec3(y), c, uSat);
+    c.r *= 1.0 + 0.15 * uTemp;
+    c.b *= 1.0 - 0.15 * uTemp;
+    c.g *= 1.0 + 0.10 * uTint;
+    c = clamp(c, 0.0, 1.0);
+    if (uLutOn > 0.5) c = texture(uLut, c).rgb;
+    if (uPeaking > 0.5) {
+        float gx = luma(texture(uTex, vUv + vec2(uTexel.x, 0.0)).rgb)
+                 - luma(texture(uTex, vUv - vec2(uTexel.x, 0.0)).rgb);
+        float gy = luma(texture(uTex, vUv + vec2(0.0, uTexel.y)).rgb)
+                 - luma(texture(uTex, vUv - vec2(0.0, uTexel.y)).rgb);
+        float g = sqrt(gx * gx + gy * gy);
+        if (g > 0.06) c = mix(c, vec3(1.0, 0.12, 0.12), clamp((g - 0.06) * 7.0, 0.0, 1.0));
+    }
+    if (uZebra > 0.5 && luma(c) > uZebraTh) {
+        float s = step(0.5, fract(gl_FragCoord.y * 0.125));
+        c = mix(c, vec3(1.0), s * 0.9);
+    }
+    fragColor = vec4(c, 1.0);
+}
+"""
+    }
+}
