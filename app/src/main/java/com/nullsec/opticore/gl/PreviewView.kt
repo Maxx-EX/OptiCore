@@ -62,6 +62,8 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
     @Volatile var softGlow = 0f
     /** 暗角 0..1 */
     @Volatile var vignette = 0f
+    /** 人像背景虚化强度 0..1（单摄分层近似） */
+    @Volatile var bokeh = 0f
     @Volatile var zebraThreshold = 0.92f
     @Volatile var mirror = false
     /** 与相机裁剪倍率一致的预览放大。 */
@@ -138,6 +140,7 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
         private var uSkinWarm = -1
         private var uSoft = -1
         private var uVig = -1
+        private var uBokeh = -1
         private var uTint = -1
         private var uPeaking = -1
         private var uZebra = -1
@@ -288,6 +291,7 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
             uSkinWarm = GLES30.glGetUniformLocation(program, "uSkinWarm")
             uSoft = GLES30.glGetUniformLocation(program, "uSoft")
             uVig = GLES30.glGetUniformLocation(program, "uVig")
+            uBokeh = GLES30.glGetUniformLocation(program, "uBokeh")
             uTint = GLES30.glGetUniformLocation(program, "uTint")
             uPeaking = GLES30.glGetUniformLocation(program, "uPeaking")
             uZebra = GLES30.glGetUniformLocation(program, "uZebra")
@@ -449,6 +453,7 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
             GLES30.glUniform1f(uSkinWarm, skinWarm)
             GLES30.glUniform1f(uSoft, softGlow)
             GLES30.glUniform1f(uVig, vignette)
+            GLES30.glUniform1f(uBokeh, bokeh)
             GLES30.glUniform1f(uTint, tint)
             GLES30.glUniform2f(uTexel, 1f / size.width, 1f / size.height)
             GLES30.glUniform1f(uFlip, if (mirror) 1f else 0f)
@@ -550,7 +555,7 @@ uniform float uExposure, uContrast, uSat, uTemp, uTint;
 uniform float uPeaking, uZebra, uZebraTh, uLutOn;
 uniform float uClarity;
 uniform float uFalse;
-uniform float uBeauty, uSkinWarm, uSoft, uVig;
+uniform float uBeauty, uSkinWarm, uSoft, uVig, uBokeh;
 uniform vec2 uTexel;
 uniform float uFlip;
 in vec2 vUv;
@@ -612,6 +617,32 @@ void main(){
         float mid = 1.0 - abs(l0 * 2.0 - 1.0);
         float add = clamp(hp * w * uClarity * 1.6, -0.05, 0.05) * (0.35 + 0.65 * mid);
         c += vec3(add);
+    }
+
+    // 单摄分层虚化：非肤色区按圆盘采样糊开，肤色区保持原样。
+    // 没有深度图，靠肤色掩膜近似，边缘会有破绽，所以做成可调强度。
+    // 模糊要走和主体同一套调色，否则开了 LUT / 降饱和后背景颜色对不上。
+    if (uBokeh > 0.001) {
+        float sk = skinMask(c);
+        vec2 r = uTexel * (2.0 + 9.0 * uBokeh);
+        vec3 bs = raw;
+        bs += texture(uTex, uv + vec2( r.x,  0.0)).rgb;
+        bs += texture(uTex, uv + vec2(-r.x,  0.0)).rgb;
+        bs += texture(uTex, uv + vec2( 0.0,  r.y)).rgb;
+        bs += texture(uTex, uv + vec2( 0.0, -r.y)).rgb;
+        bs += texture(uTex, uv + vec2( r.x * 0.7,  r.y * 0.7)).rgb;
+        bs += texture(uTex, uv + vec2(-r.x * 0.7,  r.y * 0.7)).rgb;
+        bs += texture(uTex, uv + vec2( r.x * 0.7, -r.y * 0.7)).rgb;
+        bs += texture(uTex, uv + vec2(-r.x * 0.7, -r.y * 0.7)).rgb;
+        vec3 bl = bs * 0.1111 * uExposure;
+        bl = (bl - 0.5) * (1.0 + uContrast) + 0.5;
+        float yb = luma(bl);
+        bl = mix(vec3(yb), bl, uSat);
+        bl.r *= 1.0 + 0.15 * uTemp;
+        bl.b *= 1.0 - 0.15 * uTemp;
+        bl.g *= 1.0 + 0.10 * uTint;
+        float w = (1.0 - sk) * uBokeh;
+        c = mix(c, bl, clamp(w, 0.0, 0.92));
     }
 
     // 高光肩部：只压 0.72 以上，滚降而不是硬切，天空和灯不会再糊成一块白

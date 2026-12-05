@@ -95,11 +95,13 @@ class MainActivity : Activity() {
     private lateinit var flashBtn: FlashIcon
     private lateinit var gearBtn: GearIcon
     private lateinit var topDock: LinearLayout
+    private lateinit var portraitScroll: HorizontalScrollView
     private lateinit var portraitRow: LinearLayout
     private lateinit var beautyChip: TextView
     private lateinit var skinChip: TextView
     private lateinit var softChip: TextView
     private lateinit var vigChip: TextView
+    private lateinit var bokehChip: TextView
     private lateinit var flipBtn: FlipIcon
     private var flash = 0
     private var compact = false
@@ -116,6 +118,7 @@ class MainActivity : Activity() {
     private var skinWarm = 0.35f
     private var softGlow = 0.2f
     private var vig = 0.18f
+    private var bokeh = 0f
     private var zebraTh = 0.95f
 
     /**
@@ -376,7 +379,12 @@ class MainActivity : Activity() {
             setPadding(dp(14), dp(2), dp(14), dp(2))
             visibility = View.GONE
         }
-        deck.addView(portraitRow, LinearLayout.LayoutParams(-1, -2))
+        portraitScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            visibility = View.GONE
+            addView(portraitRow, ViewGroup.LayoutParams(-2, -2))
+        }
+        deck.addView(portraitScroll, LinearLayout.LayoutParams(-1, -2))
         beautyChip = chip("") {
             beauty = when {
                 beauty < 0.05f -> 0.35f
@@ -414,6 +422,16 @@ class MainActivity : Activity() {
             paintPortrait(); applyLook()
         }
         portraitRow.addView(vigChip, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+        bokehChip = chip("") {
+            bokeh = when {
+                bokeh < 0.05f -> 0.25f
+                bokeh < 0.4f -> 0.5f
+                bokeh < 0.7f -> 0.75f
+                else -> 0f
+            }
+            paintPortrait(); applyLook()
+        }
+        portraitRow.addView(bokehChip, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
         paintPortrait()
 
         modeBar = LinearLayout(this).apply {
@@ -697,8 +715,23 @@ class MainActivity : Activity() {
     private fun togglePanel() {
         val show = panelScroll.visibility != View.VISIBLE
         panelScroll.visibility = if (show) View.VISIBLE else View.GONE
+        layoutDeck()
         if (show) panelScroll.bringToFront() else deck.bringToFront()
         if (panel.childCount == 0) buildPanel()
+    }
+
+    /** 横屏抽屉打开时，托盘收到左边，别被抽屉盖住半截。 */
+    private fun layoutDeck() {
+        val lp = deck.layoutParams as? FrameLayout.LayoutParams ?: return
+        val drawerOpen = compact && panelScroll.visibility == View.VISIBLE
+        if (drawerOpen) {
+            lp.width = (resources.displayMetrics.widthPixels - dp(346)).coerceAtLeast(dp(260))
+            lp.gravity = Gravity.BOTTOM or Gravity.START
+        } else {
+            lp.width = -1
+            lp.gravity = Gravity.BOTTOM
+        }
+        deck.layoutParams = lp
     }
 
     private fun buildPanel() {
@@ -811,6 +844,28 @@ class MainActivity : Activity() {
         })
         ioRow.addView(toggle("关于", false) { showAbout() })
         panel.addView(ioRow)
+        wrapPanelRows()
+    }
+
+    /**
+     * 面板里的横向行统一装进 HorizontalScrollView。
+     * 之前直接塞进 LinearLayout，横屏窄栏放不下就把最后几个 chip 压成竖排文字。
+     */
+    private fun wrapPanelRows() {
+        val kids = ArrayList<View>()
+        for (i in 0 until panel.childCount) kids.add(panel.getChildAt(i))
+        panel.removeAllViews()
+        for (v in kids) {
+            if (v is LinearLayout) {
+                val sc = HorizontalScrollView(this).apply {
+                    isHorizontalScrollBarEnabled = false
+                    addView(v, ViewGroup.LayoutParams(-2, -2))
+                }
+                panel.addView(sc, LinearLayout.LayoutParams(-1, -2))
+            } else {
+                panel.addView(v)
+            }
+        }
     }
 
     private fun sectionTitle(t: String) = TextView(this).apply {
@@ -916,7 +971,7 @@ class MainActivity : Activity() {
         mode = m
         styleModeBar()
         chipsRow.visibility = if (m == Mode.PRO) View.VISIBLE else View.GONE
-        portraitRow.visibility = if (m == Mode.PORTRAIT) View.VISIBLE else View.GONE
+        portraitScroll.visibility = if (m == Mode.PORTRAIT) View.VISIBLE else View.GONE
         if (m == Mode.PORTRAIT && frames < 3) frames = 3
         hist.visibility = if (m == Mode.PRO && !compact) View.VISIBLE else View.GONE
         timer.visibility = if (m == Mode.VID) View.VISIBLE else View.GONE
@@ -945,6 +1000,8 @@ class MainActivity : Activity() {
         }
         softChip.text = "柔光 " + Math.round(softGlow * 100) + "%"
         vigChip.text = "暗角 " + Math.round(vig * 100) + "%"
+        bokehChip.text = if (bokeh < 0.05f) "虚化 关" else "虚化 " + Math.round(bokeh * 100) + "%"
+        paintToggle(bokehChip, bokeh > 0.05f)
         paintToggle(beautyChip, beauty > 0.05f)
         paintToggle(softChip, softGlow > 0.05f)
         paintToggle(vigChip, vig > 0.05f)
@@ -959,6 +1016,7 @@ class MainActivity : Activity() {
                 preview.skinWarm = skinWarm
                 preview.softGlow = softGlow
                 preview.vignette = vig
+                preview.bokeh = bokeh
                 preview.saturation = 1.02f + 0.03f * skinWarm
                 preview.contrast = -0.02f
                 preview.temp = 0.02f + 0.03f * skinWarm
@@ -968,6 +1026,7 @@ class MainActivity : Activity() {
                 preview.beauty = 0f
                 preview.softGlow = 0f
                 preview.vignette = 0f
+                preview.bokeh = 0f
                 preview.skinWarm = 0f
                 preview.saturation = stillSat
                 preview.contrast = stillCon
@@ -1127,6 +1186,7 @@ class MainActivity : Activity() {
         shutterBtn.requestLayout()
         actionRow.setPadding(dp(18), dp(2), dp(18), if (compact) dp(12) else dp(30))
         zoomRow.visibility = if (compact) View.GONE else View.VISIBLE
+        layoutDeck()
         hist.visibility = if (mode == Mode.PRO && !compact) View.VISIBLE else View.GONE
         arc.visibility = if (mode == Mode.PRO && arcOpen && !compact) View.VISIBLE else View.GONE
     }
