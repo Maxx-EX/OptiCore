@@ -1,0 +1,424 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>OptiCore 光学核心 · 影像引擎相机</title>
+<meta name="description" content="OptiCore（光学核心）是無定工作室出品的 Android 专业相机：Kotlin + C++ / OpenGL ES 3.1，三模式、GL 直通滤镜录像、场景自适应引擎、RAW/DNG 直出。">
+<meta name="theme-color" content="#060707">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%23060707'/%3E%3Ccircle cx='32' cy='32' r='15' fill='none' stroke='%2300E5FF' stroke-width='4'/%3E%3Ccircle cx='32' cy='32' r='5' fill='%2300E5FF'/%3E%3C/svg%3E">
+<style>
+:root{
+  --bg:#060707; --bg2:#0A0C0C; --line:rgba(255,255,255,.09);
+  --fg:#EDEFEF; --dim:#8A9292; --dim2:#5C6464;
+  --cy:#00E5FF; --cy-dim:rgba(0,229,255,.14);
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --max: 1180px;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html{scroll-behavior:smooth}
+body{
+  background:var(--bg); color:var(--fg); font-family:var(--sans);
+  -webkit-font-smoothing:antialiased; line-height:1.65; overflow-x:hidden;
+}
+body::before{
+  content:""; position:fixed; inset:0; pointer-events:none; z-index:0;
+  background-image:linear-gradient(rgba(255,255,255,.028) 1px, transparent 1px),
+                   linear-gradient(90deg, rgba(255,255,255,.028) 1px, transparent 1px);
+  background-size:64px 64px;
+  mask-image:radial-gradient(circle at 50% 0%, #000 0%, transparent 78%);
+  -webkit-mask-image:radial-gradient(circle at 50% 0%, #000 0%, transparent 78%);
+}
+body::after{
+  content:""; position:fixed; top:-20vh; left:50%; transform:translateX(-50%);
+  width:1100px; height:700px; pointer-events:none; z-index:0;
+  background:radial-gradient(ellipse at center, rgba(0,229,255,.10), transparent 62%);
+  filter:blur(20px);
+}
+.wrap{max-width:var(--max);margin:0 auto;padding:0 28px;position:relative;z-index:1}
+
+/* ---------- nav ---------- */
+.nav{
+  position:sticky; top:0; z-index:50;
+  backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px);
+  background:rgba(6,7,7,.72); border-bottom:1px solid var(--line);
+}
+.nav-in{max-width:var(--max);margin:0 auto;padding:14px 28px;display:flex;align-items:center;gap:18px}
+.brand{display:flex;align-items:center;gap:10px;font-family:var(--mono);font-size:13px;letter-spacing:.22em}
+.brand i{width:16px;height:16px;border:1.5px solid var(--cy);border-radius:50%;display:inline-block;position:relative}
+.brand i::after{content:"";position:absolute;inset:4px;border-radius:50%;background:var(--cy)}
+.nav a{color:var(--dim);text-decoration:none;font-size:13px;transition:color .2s}
+.nav a:hover{color:var(--fg)}
+.nav .links{margin-left:auto;display:flex;gap:26px;align-items:center}
+.nav .dl{
+  color:#04211F; background:var(--cy); padding:8px 16px; border-radius:999px;
+  font-weight:600; font-size:13px; letter-spacing:.02em;
+}
+.nav .dl:hover{background:#7BF1FF;color:#04211F}
+
+/* ---------- hero ---------- */
+.hero{padding:96px 0 64px;position:relative}
+.eyebrow{font-family:var(--mono);font-size:11px;letter-spacing:.34em;color:var(--cy);text-transform:uppercase}
+h1{
+  font-size:clamp(52px,10vw,116px);line-height:.94;letter-spacing:-.03em;
+  font-weight:600;margin:22px 0 6px;
+}
+h1 .thin{display:block;font-family:var(--mono);font-size:clamp(12px,1.6vw,15px);letter-spacing:.5em;color:var(--dim2);font-weight:400;margin-top:18px}
+.lede{max-width:640px;color:var(--dim);font-size:clamp(15px,1.6vw,17px);margin-top:26px}
+.cta{display:flex;flex-wrap:wrap;gap:12px;margin-top:34px}
+.btn{
+  display:inline-flex;align-items:center;gap:10px;text-decoration:none;
+  padding:14px 26px;border-radius:999px;font-size:14px;font-weight:600;
+  border:1px solid transparent;transition:transform .18s ease, background .2s, border-color .2s;
+}
+.btn:active{transform:scale(.98)}
+.btn-p{background:var(--cy);color:#04211F}
+.btn-p:hover{background:#7BF1FF}
+.btn-g{border-color:var(--line);color:var(--fg);background:rgba(255,255,255,.02)}
+.btn-g:hover{border-color:rgba(0,229,255,.5);color:var(--cy)}
+.btn small{font-family:var(--mono);font-weight:400;opacity:.7;font-size:11px}
+
+.spec-strip{
+  display:flex;flex-wrap:wrap;gap:0;margin-top:52px;border-top:1px solid var(--line);
+  border-bottom:1px solid var(--line);
+}
+.spec-strip div{
+  flex:1 1 150px;padding:18px 0 16px;border-right:1px solid var(--line);
+}
+.spec-strip div:last-child{border-right:0}
+.spec-strip span{display:block;font-family:var(--mono);font-size:10px;letter-spacing:.2em;color:var(--dim2)}
+.spec-strip b{display:block;font-size:15px;font-weight:500;margin-top:6px;letter-spacing:.01em}
+
+/* HUD mock */
+.hud{
+  margin-top:56px;position:relative;border:1px solid var(--line);border-radius:18px;
+  background:linear-gradient(160deg,#0C1112,#07090A 60%);
+  aspect-ratio:21/9;overflow:hidden;
+}
+.hud .grid{position:absolute;inset:0}
+.hud .grid i{position:absolute;background:rgba(255,255,255,.10)}
+.hud .grid i.v{top:0;bottom:0;width:1px}
+.hud .grid i.h{left:0;right:0;height:1px}
+.hud .corner{position:absolute;width:34px;height:34px;border:1px solid rgba(255,255,255,.5)}
+.hud .c1{left:8%;top:44%;border-right:0;border-bottom:0}
+.hud .c2{right:8%;top:44%;border-left:0;border-bottom:0}
+.hud .readout{position:absolute;left:8%;top:12%;font-family:var(--mono);font-size:11px;letter-spacing:.18em;color:rgba(255,255,255,.6);line-height:1.9}
+.hud .readout b{color:var(--cy);font-weight:400}
+.hud .arc{position:absolute;left:50%;bottom:-64%;transform:translateX(-50%);width:58%;aspect-ratio:1;border:1px solid rgba(0,229,255,.35);border-radius:50%}
+.hud .arc::after{content:"";position:absolute;left:8%;top:16%;width:12px;height:12px;border-radius:50%;background:var(--cy);box-shadow:0 0 18px rgba(0,229,255,.8)}
+.hud .tag{position:absolute;right:8%;bottom:10%;font-family:var(--mono);font-size:10px;letter-spacing:.22em;color:var(--dim2)}
+
+/* ---------- sections ---------- */
+section{padding:92px 0;border-top:1px solid var(--line);position:relative}
+.slabel{font-family:var(--mono);font-size:11px;letter-spacing:.3em;color:var(--cy)}
+h2{font-size:clamp(28px,4vw,42px);letter-spacing:-.02em;font-weight:600;margin:14px 0 12px}
+.sub{color:var(--dim);max-width:620px;font-size:15px}
+
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:1px;background:var(--line);margin-top:46px;border:1px solid var(--line);border-radius:16px;overflow:hidden}
+.card{background:var(--bg2);padding:30px 26px 34px;transition:background .25s}
+.card:hover{background:#0D1213}
+.card .n{font-family:var(--mono);font-size:10px;color:var(--dim2);letter-spacing:.2em}
+.card h3{font-size:17px;font-weight:600;margin:16px 0 10px;letter-spacing:.01em}
+.card p{color:var(--dim);font-size:13.5px;line-height:1.75}
+.card .k{display:inline-block;margin-top:18px;font-family:var(--mono);font-size:10px;letter-spacing:.16em;color:var(--cy);border:1px solid rgba(0,229,255,.25);border-radius:999px;padding:4px 10px}
+
+.engine{margin-top:48px;border:1px solid var(--line);border-radius:16px;overflow:hidden}
+.engine .row{display:grid;grid-template-columns:132px 1fr;gap:0;border-bottom:1px solid var(--line)}
+.engine .row:last-child{border-bottom:0}
+.engine .row>div{padding:22px 24px}
+.engine .code{font-family:var(--mono);font-size:12px;letter-spacing:.12em;color:var(--cy);border-right:1px solid var(--line);background:rgba(0,229,255,.03)}
+.engine .desc b{font-size:14px;font-weight:600}
+.engine .desc p{color:var(--dim);font-size:13px;margin-top:6px}
+
+.specs{display:grid;grid-template-columns:1fr 1fr;gap:0 56px;margin-top:44px}
+.specs .it{display:flex;justify-content:space-between;gap:20px;padding:15px 0;border-bottom:1px solid var(--line);font-size:14px}
+.specs .it span{color:var(--dim2);font-family:var(--mono);font-size:11px;letter-spacing:.14em;text-transform:uppercase}
+.specs .it b{font-weight:500;text-align:right}
+
+.dlbox{
+  margin-top:44px;border:1px solid rgba(0,229,255,.22);border-radius:20px;padding:38px 34px;
+  background:linear-gradient(150deg, rgba(0,229,255,.07), rgba(0,229,255,0) 55%), var(--bg2);
+  position:relative;overflow:hidden;
+}
+.dlbox::after{content:"";position:absolute;right:-80px;top:-80px;width:280px;height:280px;border-radius:50%;background:radial-gradient(circle,rgba(0,229,255,.16),transparent 70%)}
+.dlbox h3{font-size:24px;font-weight:600;letter-spacing:-.01em}
+.dlbox .meta{font-family:var(--mono);font-size:11px;color:var(--dim2);letter-spacing:.16em;margin-top:10px}
+.dlrow{display:flex;flex-wrap:wrap;gap:12px;margin-top:26px;position:relative;z-index:1}
+.note{color:var(--dim2);font-size:12px;margin-top:20px;line-height:1.9}
+
+.timeline{margin-top:44px;border-left:1px solid var(--line);padding-left:26px}
+.ver{position:relative;padding:0 0 34px}
+.ver::before{content:"";position:absolute;left:-32px;top:7px;width:9px;height:9px;border-radius:50%;background:var(--cy);box-shadow:0 0 0 4px rgba(0,229,255,.12)}
+.ver .vh{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}
+.ver .v{font-family:var(--mono);font-size:13px;color:var(--cy);letter-spacing:.1em}
+.ver .d{font-family:var(--mono);font-size:11px;color:var(--dim2);letter-spacing:.12em}
+.ver ul{margin:12px 0 0 16px;color:var(--dim);font-size:13.5px}
+.ver li{margin:6px 0}
+
+footer{border-top:1px solid var(--line);padding:44px 0 60px}
+.fin{display:flex;flex-wrap:wrap;gap:24px;align-items:flex-end;justify-content:space-between}
+.fin .l{font-family:var(--mono);font-size:11px;letter-spacing:.2em;color:var(--dim2);line-height:2}
+.fin .r{font-family:var(--mono);font-size:11px;letter-spacing:.2em;color:var(--dim2);text-align:right;line-height:2}
+.fin b{color:var(--fg);font-weight:500}
+
+.reveal{opacity:0;transform:translateY(18px);transition:opacity .7s cubic-bezier(.2,.7,.2,1), transform .7s cubic-bezier(.2,.7,.2,1)}
+.reveal.in{opacity:1;transform:none}
+
+@media (max-width:860px){
+  .grid3{grid-template-columns:1fr}
+  .specs{grid-template-columns:1fr;gap:0}
+  .nav .links a:not(.dl){display:none}
+  .hero{padding:64px 0 40px}
+  .hud{aspect-ratio:4/5}
+  .engine .row{grid-template-columns:1fr}
+  .engine .code{border-right:0;border-bottom:1px solid var(--line);padding-bottom:10px}
+  section{padding:66px 0}
+}
+@media (prefers-reduced-motion:reduce){
+  .reveal{opacity:1;transform:none;transition:none}
+  html{scroll-behavior:auto}
+}
+</style>
+</head>
+<body>
+
+<div class="nav">
+  <div class="nav-in">
+    <div class="brand"><i></i>OPTI CORE</div>
+    <div class="links">
+      <a href="#feat">特性</a>
+      <a href="#engine">引擎</a>
+      <a href="#spec">规格</a>
+      <a href="#log">更新</a>
+      <a class="dl" href="#download">下载</a>
+    </div>
+  </div>
+</div>
+
+<header class="hero">
+  <div class="wrap">
+    <div class="eyebrow reveal">無定工作室 · NULL SECTOR</div>
+    <h1 class="reveal">光学核心<span class="thin">OPTI CORE · IMAGING ENGINE</span></h1>
+    <p class="lede reveal">
+      一台从传感器到像素自己写到底的 Android 相机。Kotlin 负责交互，C++ 负责管线，
+      OpenGL ES 3.1 负责每一帧的颜色——没有套壳，没有第三方滤镜库。
+    </p>
+    <div class="cta reveal">
+      <a class="btn btn-p" href="#download">下载 APK <small>v1.3.2</small></a>
+      <a class="btn btn-g" href="https://github.com/Maxx-EX/OptiCore" target="_blank" rel="noopener">查看源码</a>
+    </div>
+
+    <div class="spec-strip reveal">
+      <div><span>VERSION</span><b>1.3.2</b></div>
+      <div><span>PLATFORM</span><b>Android 10+</b></div>
+      <div><span>ABI</span><b>arm64 / armv7</b></div>
+      <div><span>LICENSE</span><b>Apache-2.0</b></div>
+      <div><span>OUTPUT</span><b>JPEG · DNG</b></div>
+    </div>
+
+    <div class="hud reveal">
+      <div class="grid">
+        <i class="v" style="left:33.33%"></i><i class="v" style="left:66.66%"></i>
+        <i class="h" style="top:33.33%"></i><i class="h" style="top:66.66%"></i>
+      </div>
+      <div class="readout">MAIN · YUV · sRGB<br><b>13.1MP · 4208×3120</b></div>
+      <div class="corner c1"></div>
+      <div class="corner c2"></div>
+      <div class="arc"></div>
+      <div class="tag">ISO 400 · 1/60 · 5200K · +0.0EV</div>
+    </div>
+  </div>
+</header>
+
+<section id="feat">
+  <div class="wrap">
+    <div class="slabel reveal">01 — FEATURES</div>
+    <h2 class="reveal">该有的都有，不该有的不塞</h2>
+    <p class="sub reveal">三种模式各司其职：标准快拍、专业全手动、录像带滤镜。没有社交、没有贴纸、没有会员。</p>
+
+    <div class="grid3 reveal">
+      <div class="card">
+        <div class="n">01</div>
+        <h3>三模式切换</h3>
+        <p>标准 / 专业 / 录像，一键切换。专业模式给全量曝光、白平衡、对焦参数，标准模式什么都不用管。</p>
+        <span class="k">STD · PRO · VIDEO</span>
+      </div>
+      <div class="card">
+        <div class="n">02</div>
+        <h3>录像直通滤镜</h3>
+        <p>GL 侧 tee 把调色后的帧直接推给编码器，滤镜、变焦、曝光全部进片，不是录完再转一遍。</p>
+        <span class="k">GL TEE → MediaRecorder</span>
+      </div>
+      <div class="card">
+        <div class="n">03</div>
+        <h3>场景自适应引擎</h3>
+        <p>统计肤色像素占比，人像档保肤色、降饱和，物体档提鲜、叠亮度局部对比。自研，不走现成曲线。</p>
+        <span class="k">SKIN-RATIO ADAPTIVE</span>
+      </div>
+      <div class="card">
+        <div class="n">04</div>
+        <h3>专业取景辅助</h3>
+        <p>三分线、水平仪、峰值对焦、斑马纹、假色曝光、RGB 直方图，该看的都能看见。</p>
+        <span class="k">PEAKING · ZEBRA · FALSE</span>
+      </div>
+      <div class="card">
+        <div class="n">05</div>
+        <h3>RAW / DNG 直出</h3>
+        <p>RAW16 通路 + 自写 DNG 封装，ColorMatrix 与 AsShotNeutral 按实测增益写，不伪造 CFA。</p>
+        <span class="k">RAW16 · DNG 1.4</span>
+      </div>
+      <div class="card">
+        <div class="n">06</div>
+        <h3>内置回放</h3>
+        <p>点缩略图直接看，0.5× / 1× / 1.5× / 2× 倍速，按比例居中不拉伸，不用跳第三方相册。</p>
+        <span class="k">0.5× — 2×</span>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="engine">
+  <div class="wrap">
+    <div class="slabel reveal">02 — ENGINE</div>
+    <h2 class="reveal">五段管线，一条帧的路</h2>
+    <p class="sub reveal">从 Bayer 到成片全部自己写。C++ 跑管线，OpenGL ES 3.1 跑预览调色，两者共用同一套参数。</p>
+
+    <div class="engine reveal">
+      <div class="row">
+        <div class="code">OC-Bayer</div>
+        <div class="desc"><b>去马赛克与黑电平</b><p>按实机 black/white level 归一化，双线性 + 边缘导向插值，不走 GPL 污染的 AMaZE / VNG。</p></div>
+      </div>
+      <div class="row">
+        <div class="code">OC-Fuse</div>
+        <div class="desc"><b>多帧堆栈</b><p>1 / 3 / 5 帧可选，1280 万像素以上自动钳到 3 帧，避免瞬时内存爆掉。</p></div>
+      </div>
+      <div class="row">
+        <div class="code">OC-Color</div>
+        <div class="desc"><b>颜色与白平衡</b><p>3×3 CCM 从设备实测矩阵推 camera-to-XYZ，Kelvin 走黑体轨迹算增益，支持 .cube LUT。</p></div>
+      </div>
+      <div class="row">
+        <div class="code">OC-Detail</div>
+        <div class="desc"><b>锐化与局部对比</b><p>只对亮度做高频补偿，色度完全不动，所以放大看没有彩边。</p></div>
+      </div>
+      <div class="row">
+        <div class="code">OC-IO</div>
+        <div class="desc"><b>落盘</b><p>先写私有目录再经 MediaStore 收进 DCIM/OptiCore，JPEG 与 DNG 分开命名，不覆盖原片。</p></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="spec">
+  <div class="wrap">
+    <div class="slabel reveal">03 — SPEC</div>
+    <h2 class="reveal">规格</h2>
+    <div class="specs reveal">
+      <div class="it"><span>Package</span><b>com.nullsec.opticore</b></div>
+      <div class="it"><span>Language</span><b>Kotlin + C++</b></div>
+      <div class="it"><span>Render</span><b>OpenGL ES 3.1</b></div>
+      <div class="it"><span>Min SDK</span><b>29（Android 10）</b></div>
+      <div class="it"><span>Target SDK</span><b>33</b></div>
+      <div class="it"><span>NDK</span><b>25.2.9519653</b></div>
+      <div class="it"><span>Capture</span><b>RAW16 · YUV_420_888</b></div>
+      <div class="it"><span>Video</span><b>1080p30 · 滤镜直通</b></div>
+      <div class="it"><span>Still</span><b>最高 13MP 多帧</b></div>
+      <div class="it"><span>Presets</span><b>8 组 LUT + .cube 导入</b></div>
+      <div class="it"><span>Manual</span><b>EV / ISO / 快门 / WB / 对焦</b></div>
+      <div class="it"><span>License</span><b>Apache-2.0</b></div>
+    </div>
+  </div>
+</section>
+
+<section id="download">
+  <div class="wrap">
+    <div class="slabel reveal">04 — DOWNLOAD</div>
+    <h2 class="reveal">装到手机上</h2>
+    <p class="sub reveal">debug 签名，可直接侧载。首次启动需要相机与麦克风权限，拒绝麦克风只影响录像声音。</p>
+
+    <div class="dlbox reveal">
+      <h3>OptiCore 1.3.2</h3>
+      <div class="meta">APK · 3.1 MB · arm64-v8a + armeabi-v7a · 2026-12-05</div>
+      <div class="dlrow">
+        <a class="btn btn-p" href="https://aka.doubaocdn.com/s/IeU5ayFvRA">下载 APK</a>
+        <a class="btn btn-g" href="https://aka.doubaocdn.com/s/gBuUCdJVuF">源码包</a>
+        <a class="btn btn-g" href="https://github.com/Maxx-EX/OptiCore" target="_blank" rel="noopener">GitHub</a>
+      </div>
+      <p class="note">
+        安装提示「未知来源」属正常，debug 包未上架任何商店。<br>
+        录像需 Android 10 以上；RAW / DNG 依赖机型是否开放 RAW 能力，未开放时自动回退 YUV。
+      </p>
+    </div>
+  </div>
+</section>
+
+<section id="log">
+  <div class="wrap">
+    <div class="slabel reveal">05 — CHANGELOG</div>
+    <h2 class="reveal">更新日志</h2>
+    <div class="timeline reveal">
+      <div class="ver">
+        <div class="vh"><span class="v">1.3.2</span><span class="d">2026-12-05</span></div>
+        <ul>
+          <li>设置面板空白修复：面板自身被隐藏，抽屉只显示一块黑底</li>
+          <li>相机异常 3（CameraDevice error 3）自恢复：会话重建加锁、失败后重开设备</li>
+          <li>新增假色曝光、斑马阈值切换、白平衡预设（3200/4000/5600/6500K）</li>
+          <li>录像状态显示实际快门与快门角</li>
+        </ul>
+      </div>
+      <div class="ver">
+        <div class="vh"><span class="v">1.3.1</span><span class="d">2026-12-05</span></div>
+        <ul>
+          <li>修旋转 / 切后台后取景定格：旧 SurfaceTexture 与会话未释放</li>
+          <li>看门狗：2 秒无新帧自动重建预览会话</li>
+          <li>横屏设置面板改右侧抽屉，比例按实际纹理方向计算</li>
+        </ul>
+      </div>
+      <div class="ver">
+        <div class="vh"><span class="v">1.3.0</span><span class="d">2026-12-05</span></div>
+        <ul>
+          <li>场景自适应引擎、局部对比、录像 GL 直通滤镜</li>
+          <li>拍照方向修正（前摄镜像 / 后摄补偿）、闪光灯四态与手电筒</li>
+          <li>内置倍速回放、触摸反馈与层级修正</li>
+        </ul>
+      </div>
+      <div class="ver">
+        <div class="vh"><span class="v">1.1.0</span><span class="d">2026-12-04</span></div>
+        <ul>
+          <li>修拍照闪退（Image 提前 close 导致原生读已释放缓冲）</li>
+          <li>修专业模式调参闪退（手动模式 AE/AWB 冲突）</li>
+        </ul>
+      </div>
+      <div class="ver">
+        <div class="vh"><span class="v">1.0.0</span><span class="d">2026-12-03</span></div>
+        <ul><li>首版：三通路采集、五段管线、DNG 封装、8 组 LUT</li></ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap fin">
+    <div class="l">
+      <b>無定工作室 · NULL SECTOR</b><br>
+      无定 · 无相 · 无定形
+    </div>
+    <div class="r">
+      wuding.us.ci<br>
+      © <span id="y">2026</span> Null Sector · Apache-2.0
+    </div>
+  </div>
+</footer>
+
+<script>
+document.getElementById('y').textContent = new Date().getFullYear();
+const io = new IntersectionObserver((es)=>{
+  es.forEach(e=>{ if(e.isIntersecting){ e.target.classList.add('in'); io.unobserve(e.target);} });
+},{threshold:.14, rootMargin:'0px 0px -8% 0px'});
+document.querySelectorAll('.reveal').forEach((el,i)=>{
+  el.style.transitionDelay = (Math.min(i,6)*45)+'ms';
+  io.observe(el);
+});
+</script>
+</body>
+</html>

@@ -106,6 +106,8 @@ class MainActivity : Activity() {
     private var stillCon = 0f
     private var stillTemp = 0f
     private var photoRot = 0
+    private var falseColor = false
+    private var zebraTh = 0.95f
 
     /**
      * 场景自适应：按肤色像素占比把画面分成"人像"和"物体"两档。
@@ -283,7 +285,6 @@ class MainActivity : Activity() {
         panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(10), dp(18), dp(14))
-            visibility = View.GONE
         }
         // 设置面板单独一层：竖屏从底部升起、横屏从右侧滑出，
         // 都带滚动，高度不再把托盘和取景框顶变形。
@@ -555,6 +556,11 @@ class MainActivity : Activity() {
         status.text = buildString {
             if (mode == Mode.VID) {
                 append(c.lensLabel).append(" · VIDEO 1080p30")
+                val ns = controller?.lastExposureNs ?: 0L
+                if (ns > 0) {
+                    val deg = Math.round(ns / 1e9 * 30f * 360f)
+                    append(" · 1/").append(Math.round(1e9 / ns)).append("s · ").append(deg).append("°")
+                }
                 if (controller?.recording == true) append(" · REC")
                 return@buildString
             }
@@ -679,7 +685,32 @@ class MainActivity : Activity() {
             zebra = on
             preview.zebra = on
         })
+        auxRow.addView(toggle("假色", false) { on ->
+            falseColor = on
+            preview.falseColor = on
+        })
+        auxRow.addView(toggle("斑马 " + Math.round(zebraTh * 100) + "%", false) {
+            zebraTh = when {
+                zebraTh < 0.90f -> 0.98f
+                zebraTh < 0.95f -> 0.90f
+                else -> 0.95f
+            }
+            preview.zebraThreshold = zebraTh
+            toast("斑马阈值 ${Math.round(zebraTh * 100)}%")
+        })
         panel.addView(auxRow)
+
+        panel.addView(sectionTitle("白平衡预设"))
+        val wbRow = row()
+        listOf(3200 to "钨丝", 4000 to "荧光", 5600 to "日光", 6500 to "阴天").forEach { (k, name) ->
+            wbRow.addView(toggle("$name ${k}K", kelvin == k && manualWb) {
+                kelvin = k
+                manualWb = true
+                pushToController()
+                refreshStatus()
+            })
+        }
+        panel.addView(wbRow)
 
         panel.addView(sectionTitle("滤镜"))
         val lutRow = row()

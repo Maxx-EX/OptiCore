@@ -52,6 +52,7 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
     @Volatile var tint = 0f
     @Volatile var peaking = false
     @Volatile var zebra = false
+    @Volatile var falseColor = false
     @Volatile var zebraThreshold = 0.92f
     @Volatile var mirror = false
     /** 与相机裁剪倍率一致的预览放大。 */
@@ -118,6 +119,7 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
         private var uSat = -1
         private var uTemp = -1
         private var uClarity = -1
+        private var uFalse = -1
         private var uTint = -1
         private var uPeaking = -1
         private var uZebra = -1
@@ -261,6 +263,7 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
             uSat = GLES30.glGetUniformLocation(program, "uSat")
             uTemp = GLES30.glGetUniformLocation(program, "uTemp")
             uClarity = GLES30.glGetUniformLocation(program, "uClarity")
+            uFalse = GLES30.glGetUniformLocation(program, "uFalse")
             uTint = GLES30.glGetUniformLocation(program, "uTint")
             uPeaking = GLES30.glGetUniformLocation(program, "uPeaking")
             uZebra = GLES30.glGetUniformLocation(program, "uZebra")
@@ -417,6 +420,7 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
             GLES30.glUniform1f(uSat, saturation)
             GLES30.glUniform1f(uTemp, temp)
             GLES30.glUniform1f(uClarity, clarity)
+            GLES30.glUniform1f(uFalse, if (falseColor) 1f else 0f)
             GLES30.glUniform1f(uTint, tint)
             GLES30.glUniform2f(uTexel, 1f / size.width, 1f / size.height)
             GLES30.glUniform1f(uFlip, if (mirror) 1f else 0f)
@@ -517,6 +521,7 @@ uniform sampler3D uLut;
 uniform float uExposure, uContrast, uSat, uTemp, uTint;
 uniform float uPeaking, uZebra, uZebraTh, uLutOn;
 uniform float uClarity;
+uniform float uFalse;
 uniform vec2 uTexel;
 uniform float uFlip;
 in vec2 vUv;
@@ -546,6 +551,17 @@ void main(){
     }
     c = clamp(c, 0.0, 1.0);
     if (uLutOn > 0.5) c = texture(uLut, c).rgb;
+    // 假色：按亮度分区上色，用来判断曝光落点（18% 灰 = 绿）
+    if (uFalse > 0.5) {
+        float L = luma(c);
+        if (L < 0.05) c = vec3(0.35, 0.0, 0.55);
+        else if (L < 0.18) c = vec3(0.10, 0.25, 0.90);
+        else if (L < 0.42) c = vec3(0.10, 0.75, 0.25);
+        else if (L < 0.62) c = vec3(0.55);
+        else if (L < 0.82) c = vec3(0.95, 0.85, 0.10);
+        else if (L < 0.96) c = vec3(1.00, 0.55, 0.05);
+        else c = vec3(1.00, 0.10, 0.10);
+    }
     if (uPeaking > 0.5) {
         float gx = luma(texture(uTex, uv + vec2(uTexel.x, 0.0)).rgb)
                  - luma(texture(uTex, uv - vec2(uTexel.x, 0.0)).rgb);

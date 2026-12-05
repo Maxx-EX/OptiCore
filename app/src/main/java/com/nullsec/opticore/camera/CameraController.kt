@@ -99,6 +99,9 @@ class CameraController(private val ctx: Context) {
     private var lastIso = 400
     private var lastExposure = 8_000_000L
 
+    /** 当前实际曝光时间（纳秒），给状态栏算快门角用。 */
+    val lastExposureNs: Long get() = lastExposure
+
     // 录像
     private var recorder: MediaRecorder? = null
     var recording = false
@@ -155,6 +158,9 @@ class CameraController(private val ctx: Context) {
     /** 取景卡死时的兜底：重建一次预览会话。 */
     fun nudge() {
         if (recording) return
+        val now = System.currentTimeMillis()
+        if (now - lastNudgeAt < 5000) return
+        lastNudgeAt = now
         val s = previewSurface ?: return
         val d = device ?: return
         if (d == null) return
@@ -191,8 +197,15 @@ class CameraController(private val ctx: Context) {
                 }
 
                 override fun onError(d: CameraDevice, error: Int) {
-                    d.close(); device = null
-                    callback?.onError("CameraDevice error $error")
+                    runCatching { session?.close() }
+                    session = null
+                    runCatching { d.close() }
+                    device = null
+                    sessionBuilding = false
+                    callback?.onError("相机异常（$error），正在恢复")
+                    handler?.postDelayed({
+                        if (device == null) previewSurface?.let { open(it) }
+                    }, 800)
                 }
             }, handler)
         } catch (t: Throwable) {
@@ -200,8 +213,14 @@ class CameraController(private val ctx: Context) {
         }
     }
 
+    private var sessionBuilding = false
+    private var lastNudgeAt = 0L
+
     private fun createSession(preview: Surface) {
         val c = caps ?: return
+        // 会话正在配，再来一次就会撞出 CameraDevice error 3
+        if (sessionBuilding) return
+        sessionBuilding = true
         runCatching { session?.close() }
         session = null
         runCatching { reader?.close() }
@@ -224,11 +243,13 @@ class CameraController(private val ctx: Context) {
         runCatching {
             device?.createCaptureSession(surfaces, object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(s: CameraCaptureSession) {
+                    sessionBuilding = false
                     session = s
                     requestPreview()
                 }
 
                 override fun onConfigureFailed(s: CameraCaptureSession) {
+                    sessionBuilding = false
                     // 该尺寸这组 surface 不吃，退最小可用尺寸再试一次
                     val fallback = caps?.yuvSizes?.lastOrNull()
                     if (!useRaw && fallback != null && fallback != stillSize) {
@@ -239,7 +260,10 @@ class CameraController(private val ctx: Context) {
                     }
                 }
             }, handler)
-        }.onFailure { callback?.onError("createCaptureSession: ${it.message}") }
+        }.onFailure {
+            sessionBuilding = false
+            callback?.onError("createCaptureSession: ${it.message}")
+        }
     }
 
     private fun requestPreview() {
