@@ -87,6 +87,20 @@ echo "sdk.dir=/path/to/android-sdk" > local.properties
 - 横屏拉伸：比例按 `(hint 旋转) XOR (补偿角)` 判定，横竖屏都按实际纹理方向取宽高比。
 - 滑杆脱离托盘，浮在托盘上方，调参数不再压掉取景高度。
 
+## 官网
+
+- 仓库内 `docs/` 即官网源码（纯静态，无依赖），GitHub Pages 已指向该目录
+- 自定义域名：`wuding.us.ci`（`docs/CNAME`）
+- 即时预览：https://maxx-ex.github.io/opticore-site/
+
+DNS 需在域名面板加一条记录：
+
+| 类型 | 主机记录 | 记录值 |
+| --- | --- | --- |
+| CNAME | wuding | maxx-ex.github.io |
+
+生效后到仓库 Settings → Pages 勾选 Enforce HTTPS。
+
 ## 许可
 
 Apache-2.0。作者：无定工作室（Null Sector）。
