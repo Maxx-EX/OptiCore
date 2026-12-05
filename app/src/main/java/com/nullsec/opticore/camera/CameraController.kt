@@ -84,7 +84,15 @@ class CameraController(private val ctx: Context) {
     var afLocked = false
     var zoom = 1f
     var flash = 0        // 0 关 / 1 自动 / 2 强制 / 3 常亮
+
+    /** 预览流的宽高比。裁剪区必须与它一致，否则 HAL 会把 4:3 的传感器区域
+     *  横向压进 16:9 的输出——这就是"画面被拉伸"的根源。 */
+    var outputAspect = 16f / 9f
     var deviceRotation = 0
+    /** 照片方向手工补偿，0/90/180/270，给不同 HAL 的奇葩方向兜底。 */
+    var photoRotOffset = 0
+    var faceCount = 0
+        private set
 
     private var resultCcm: FloatArray? = null
     private var resultGains: FloatArray? = null
@@ -242,7 +250,7 @@ class CameraController(private val ctx: Context) {
             val b = d.createCaptureRequest(template)
             previewSurface?.let { b.addTarget(it) }
             if (still) reader?.let { b.addTarget(it.surface) }
-            applyCommon(b)
+            applyCommon(b, still)
             b.build()
         }
         if (built.isSuccess) return built.getOrNull()
@@ -258,7 +266,7 @@ class CameraController(private val ctx: Context) {
         return plain.getOrNull()
     }
 
-    private fun applyCommon(b: CaptureRequest.Builder) {
+    private fun applyCommon(b: CaptureRequest.Builder, still: Boolean = false) {
         val c = caps ?: return
 
         fun put(key: CaptureRequest.Key<Int>, v: Int) { runCatching { b.set(key, v) } }
@@ -288,6 +296,12 @@ class CameraController(private val ctx: Context) {
                 CaptureRequest.LENS_FOCUS_DISTANCE,
                 if (afLocked && c.focusMax > 0f) focusDiag * c.focusMax else 0f
             )
+            // 手动曝光下 AE 已关，AE 闪光不会触发，只能直接给 FLASH_MODE
+            if (flash == 3) {
+                runCatching { b.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH) }
+            } else if (flash == 2 && still) {
+                runCatching { b.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_SINGLE) }
+            }
         } else {
             put(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
             val ae = when (flash) {
@@ -296,14 +310,21 @@ class CameraController(private val ctx: Context) {
                 else -> CaptureRequest.CONTROL_AE_MODE_ON
             }
             put(CaptureRequest.CONTROL_AE_MODE, ae)
-            runCatching {
-                b.set(
-                    CaptureRequest.FLASH_MODE,
-                    if (flash == 3) CaptureRequest.FLASH_MODE_TORCH else CaptureRequest.FLASH_MODE_OFF
-                )
+            // 只有手电筒态需要显式给 FLASH_MODE；其余交给 AE 控制。
+            // 之前无条件写 FLASH_MODE_OFF，天玑这颗 HAL 会据此跳过闪光。
+            if (flash == 3) {
+                runCatching { b.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH) }
+            } else if (flash == 2 && still) {
+                runCatching { b.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_SINGLE) }
             }
             put(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO)
             put(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, ev.coerceIn(c.evMin, c.evMax))
+            runCatching {
+                b.set(
+                    CaptureRequest.STATISTICS_FACE_DETECT_MODE,
+                    CaptureRequest.STATISTICS_FACE_DETECT_MODE_SIMPLE
+                )
+            }
             if (afLocked && c.focusMax > 0f) {
                 put(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
                 putF(CaptureRequest.LENS_FOCUS_DISTANCE, focusDiag * c.focusMax)
@@ -312,30 +333,24 @@ class CameraController(private val ctx: Context) {
             }
         }
 
-        // 数字变焦走 SCALER_CROP_REGION，坐标在有效阵列空间里
+        // 数字变焦走 SCALER_CROP_REGION。裁剪矩形必须与输出流同比例：
+        // 直接把 4:3 有效阵列当成裁剪框交给 16:9 预览流，画面一定被横向压扁。
         if (c.sensorW > 0 && c.sensorH > 0) {
             val z = zoom.coerceIn(1f, c.maxZoom)
-            if (z > 1.001f) {
-                val cw = (c.sensorW / z).toInt().coerceAtLeast(16)
-                val chh = (c.sensorH / z).toInt().coerceAtLeast(16)
-                val cx = c.activeLeft + (c.sensorW - cw) / 2
-                val cy = c.activeTop + (c.sensorH - chh) / 2
-                runCatching {
-                    b.set(
-                        CaptureRequest.SCALER_CROP_REGION,
-                        android.graphics.Rect(cx, cy, cx + cw, cy + chh)
-                    )
-                }
-            } else {
-                runCatching {
-                    b.set(
-                        CaptureRequest.SCALER_CROP_REGION,
-                        android.graphics.Rect(
-                            c.activeLeft, c.activeTop,
-                            c.activeLeft + c.sensorW, c.activeTop + c.sensorH
-                        )
-                    )
-                }
+            val want = if (still && stillSize.width > 0)
+                stillSize.width.toFloat() / stillSize.height.toFloat()
+            else outputAspect
+            val aa = c.sensorW.toFloat() / c.sensorH.toFloat()
+            var bw: Float
+            var bh: Float
+            if (aa > want) { bh = c.sensorH.toFloat(); bw = bh * want }
+            else { bw = c.sensorW.toFloat(); bh = bw / want }
+            val cw = (bw / z).toInt().coerceAtLeast(16)
+            val chh = (bh / z).toInt().coerceAtLeast(16)
+            val cx = (c.activeLeft + (c.sensorW - cw) / 2f).toInt()
+            val cy = (c.activeTop + (c.sensorH - chh) / 2f).toInt()
+            runCatching {
+                b.set(CaptureRequest.SCALER_CROP_REGION, android.graphics.Rect(cx, cy, cx + cw, cy + chh))
             }
         }
         // 反馈给 UI 的实际 ISO/曝光值，便于手动模式显示
@@ -365,6 +380,7 @@ class CameraController(private val ctx: Context) {
                 }
                 result.get(CaptureResult.SENSOR_SENSITIVITY)?.let { lastIso = it }
                 result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { lastExposure = it }
+                result.get(CaptureResult.STATISTICS_FACES)?.let { faceCount = it.size }
             }
         }
     }
@@ -598,6 +614,11 @@ class CameraController(private val ctx: Context) {
     }
 
     // ------------------------------------------------------------ 录像
+    //
+    // 相机不再为录像重建会话：画面始终进 GL，由 GL 把带滤镜的帧推到
+    // MediaRecorder 的 Surface 上，所以录像和取景器看到的是同一套调色。
+
+    fun currentRecordSize(): Size = recordSize()
 
     private fun recordSize(): Size {
         val sizes = runCatching {
@@ -611,21 +632,22 @@ class CameraController(private val ctx: Context) {
         return sizes.minByOrNull { kotlin.math.abs(it.width * it.height - 1920 * 1080) } ?: Size(1280, 720)
     }
 
-    fun startRecording(target: File): Boolean {
-        if (recording) return false
-        val p = previewSurface ?: run { callback?.onError("预览未就绪"); return false }
-        val c = caps ?: return false
+    /** 配置并 prepare 录像器，返回它接收帧的输入 Surface（交给 GL）。 */
+    fun prepareRecording(target: File): Surface? {
+        if (recording) return null
+        val c = caps ?: return null
         val size = recordSize()
         val hasAudio = ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
                 PackageManager.PERMISSION_GRANTED
 
         val rec = MediaRecorder()
+        var surf: Surface? = null
         val prep = runCatching {
             if (hasAudio) rec.setAudioSource(MediaRecorder.AudioSource.CAMCORDER)
             rec.setVideoSource(MediaRecorder.VideoSource.SURFACE)
             rec.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
             rec.setOutputFile(target.absolutePath)
-            rec.setVideoEncodingBitRate(if (size.width >= 1920) 20_000_000 else 10_000_000)
+            rec.setVideoEncodingBitRate(if (size.width >= 1920) 18_000_000 else 9_000_000)
             rec.setVideoFrameRate(30)
             rec.setVideoSize(size.width, size.height)
             rec.setVideoEncoder(MediaRecorder.VideoEncoder.H264)
@@ -634,55 +656,29 @@ class CameraController(private val ctx: Context) {
                 rec.setAudioEncodingBitRate(128_000)
                 rec.setAudioSamplingRate(44_100)
             }
-            rec.setOrientationHint(c.sensorOrientation)
+            rec.setOrientationHint(orientationHint())
             rec.prepare()
+            surf = rec.surface
         }
-        if (prep.isFailure) {
+        if (prep.isFailure || surf == null) {
             runCatching { rec.release() }
             callback?.onError("录像器初始化失败：${prep.exceptionOrNull()?.message}")
-            return false
+            return null
         }
         recorder = rec
         recordFile = target
-
-        // 录像会话：预览 + recorder surface，不挂静态帧 reader
-        runCatching { session?.close() }
-        session = null
-        @Suppress("DEPRECATION")
-        val create = runCatching {
-            device?.createCaptureSession(listOf(p, rec.surface), object : CameraCaptureSession.StateCallback() {
-                override fun onConfigured(s: CameraCaptureSession) {
-                    session = s
-                    val req = safeBuild(CameraDevice.TEMPLATE_RECORD, false)
-                    if (req == null) { abortRecord("录像请求构建失败"); return }
-                    runCatching { s.setRepeatingRequest(req, resultCb, handler) }
-                    val started = runCatching { rec.start() }
-                    if (started.isSuccess) {
-                        recording = true
-                    } else {
-                        abortRecord("录像启动失败：${started.exceptionOrNull()?.message}")
-                    }
-                }
-
-                override fun onConfigureFailed(s: CameraCaptureSession) {
-                    abortRecord("录像会话配置失败（${size.width}×${size.height}）")
-                }
-            }, handler)
-        }
-        if (create.isFailure) {
-            abortRecord("录像会话失败：${create.exceptionOrNull()?.message}")
-            return false
-        }
-        return true
+        recordSurface = surf
+        return surf
     }
 
-    private fun abortRecord(msg: String) {
-        callback?.onError(msg)
-        runCatching { recorder?.release() }
-        recorder = null
-        recording = false
-        recordFile = null
-        previewSurface?.let { createSession(it) }
+    fun startRecording(): Boolean {
+        val rec = recorder ?: return false
+        val ok = runCatching { rec.start() }
+        recording = ok.isSuccess
+        if (!ok.isSuccess) {
+            callback?.onError("录像启动失败：${ok.exceptionOrNull()?.message}")
+        }
+        return recording
     }
 
     fun stopRecording(): File? {
@@ -694,8 +690,18 @@ class CameraController(private val ctx: Context) {
         recorder = null
         recording = false
         recordFile = null
-        previewSurface?.let { createSession(it) }
+        recordSurface = null
         return file?.takeIf { it.exists() && it.length() > 1024 }
+    }
+
+    private var recordSurface: Surface? = null
+
+    /** 录像容器的方向提示：屏幕转了多少就写多少。 */
+    private fun orientationHint(): Int {
+        val sensor = caps?.sensorOrientation ?: 90
+        val front = caps?.lensLabel == "FRONT"
+        return if (front) (sensor + deviceRotation) % 360
+        else (sensor - deviceRotation + 360) % 360
     }
 
     // ------------------------------------------------------------ 输出
@@ -747,10 +753,17 @@ class CameraController(private val ctx: Context) {
         bmp.copyPixelsFromBuffer(out)
 
         // 竖直锁定下把 sensor 方向补回正立（DNG 保留原始像素排布）
-        val deg = (((caps?.sensorOrientation ?: 0) - deviceRotation) % 360 + 360) % 360
-        if (deg != 0) {
+        val sensor = caps?.sensorOrientation ?: 0
+        val front = caps?.lensLabel == "FRONT"
+        val base = if (front) (sensor + deviceRotation) % 360
+        else (sensor - deviceRotation + 360) % 360
+        val deg = ((base + photoRotOffset) % 360 + 360) % 360
+        if (deg != 0 || front) {
             bmp = runCatching {
-                val m = android.graphics.Matrix().apply { postRotate(deg.toFloat()) }
+                val m = android.graphics.Matrix().apply {
+                    postRotate(deg.toFloat())
+                    if (front) postScale(-1f, 1f)
+                }
                 val r = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, false)
                 if (r !== bmp) bmp.recycle()
                 r

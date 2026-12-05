@@ -11,7 +11,11 @@ import android.widget.LinearLayout
 import android.widget.TextView
 
 /** 关于页：只放系统级参数，不放任何营销文案。 */
-class AboutView(context: Context, private val version: String) : FrameLayout(context) {
+class AboutView(
+    context: Context,
+    private val version: String,
+    private val onClose: () -> Unit = {}
+) : FrameLayout(context) {
 
     init {
         setBackgroundColor(Color.argb(238, 0, 0, 0))
@@ -27,9 +31,11 @@ class AboutView(context: Context, private val version: String) : FrameLayout(con
         listOf(
             "影像引擎" to "OptiCore 1.0（光学核心）",
             "处理管线" to "OC-Bayer / OC-Fuse / OC-Color / OC-Detail / OC-IO",
+            "场景引擎" to "肤色占比自适应 · 人像保肤色 / 物体提鲜",
             "采集域" to "RAW16 · YUV_420_888 · GPU Compute 回退",
             "输出" to "DNG 1.4（LinearRaw）· JPEG",
             "渲染" to "OpenGL ES 3.1 Compute · NEON",
+            "录像" to "GL 直通滤镜 · 1080p · 0.5×–2× 回放",
             "作者" to "无定工作室 Null Sector",
             "协议" to "Apache-2.0"
         ).forEach { (k, v) -> col.addView(row(k, v)) }
@@ -42,7 +48,10 @@ class AboutView(context: Context, private val version: String) : FrameLayout(con
         addView(col, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             gravity = Gravity.CENTER
         })
-        setOnClickListener { visibility = View.GONE }
+        setOnClickListener {
+            visibility = View.GONE
+            onClose()
+        }
     }
 
     private fun title(t: String) = TextView(context).apply {

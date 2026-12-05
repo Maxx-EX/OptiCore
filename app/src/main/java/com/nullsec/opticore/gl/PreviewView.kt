@@ -2,6 +2,8 @@ package com.nullsec.opticore.gl
 
 import android.content.Context
 import android.graphics.SurfaceTexture
+import android.opengl.EGL14
+import android.opengl.EGLExt
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import android.opengl.GLES30
@@ -27,6 +29,8 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
         fun onSurfaceReady(surface: Surface)
         fun onHistogram(bins: IntArray)
         fun onGlError(message: String)
+        /** 肤色像素占比，用于人像/物体倾向自适应。 */
+        fun onScene(skinRatio: Float) {}
     }
 
     var listener: Listener? = null
@@ -42,6 +46,9 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
     @Volatile var contrast = 0f
     @Volatile var saturation = 1f
     @Volatile var temp = 0f
+
+    /** 局部对比（边缘感知，只动亮度），0 = 关。 */
+    @Volatile var clarity = 0f
     @Volatile var tint = 0f
     @Volatile var peaking = false
     @Volatile var zebra = false
@@ -53,6 +60,26 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
     @Volatile var extraRot = 0
 
     fun setLut(lut: FloatArray?) = queueEvent { renderer.uploadLut(lut) }
+
+    /** 把调色后的帧同时送进 MediaRecorder 的输入面，实现录像带滤镜。 */
+    fun attachRecorder(surface: Surface, w: Int, h: Int, done: (Boolean) -> Unit) {
+        queueEvent {
+            val ok = renderer.attachRecorder(surface, w, h)
+            post { done(ok) }
+        }
+    }
+
+    fun detachRecorder() = queueEvent { renderer.detachRecorder() }
+
+    /** 停录像前调用：等 GL 线程真的放开这个面，避免编码器写已释放的缓冲。 */
+    fun detachRecorderSync() {
+        val latch = java.util.concurrent.CountDownLatch(1)
+        queueEvent {
+            runCatching { renderer.detachRecorder() }
+            latch.countDown()
+        }
+        runCatching { latch.await(500, java.util.concurrent.TimeUnit.MILLISECONDS) }
+    }
 
     fun cameraSurfaceOrNull(): Surface? = renderer.currentSurface()
 
@@ -86,6 +113,7 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
         private var uContrast = -1
         private var uSat = -1
         private var uTemp = -1
+        private var uClarity = -1
         private var uTint = -1
         private var uPeaking = -1
         private var uZebra = -1
@@ -95,6 +123,52 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
         private var uFlip = -1
 
         private var size = Size(1280, 720)
+
+        // 录像输出面：与预览共用同一 EGLContext，纹理无需跨上下文
+        private var recEgl: android.opengl.EGLSurface? = null
+        private var recW = 0
+        private var recH = 0
+
+        fun attachRecorder(surface: Surface, w: Int, h: Int): Boolean {
+            detachRecorder()
+            val dpy = EGL14.eglGetCurrentDisplay()
+            val ctx = EGL14.eglGetCurrentContext()
+            if (dpy == EGL14.EGL_NO_DISPLAY || ctx == EGL14.EGL_NO_CONTEXT) {
+                report("录像面挂接失败：无当前 EGL 上下文")
+                return false
+            }
+            val id = IntArray(1)
+            if (!EGL14.eglQueryContext(dpy, ctx, EGL14.EGL_CONFIG_ID, id, 0)) {
+                report("录像面挂接失败：取不到 EGL 配置")
+                return false
+            }
+            val cfgs = arrayOfNulls<android.opengl.EGLConfig>(1)
+            val n = IntArray(1)
+            if (!EGL14.eglChooseConfig(
+                    dpy, intArrayOf(EGL14.EGL_CONFIG_ID, id[0], EGL14.EGL_NONE), 0, cfgs, 0, 1, n, 0
+                ) || n[0] == 0 || cfgs[0] == null
+            ) {
+                report("录像面挂接失败：配置不匹配")
+                return false
+            }
+            val surf = EGL14.eglCreateWindowSurface(dpy, cfgs[0], surface, intArrayOf(EGL14.EGL_NONE), 0)
+            if (surf == null || surf == EGL14.EGL_NO_SURFACE) {
+                report("录像面创建失败：" + EGL14.eglGetError())
+                return false
+            }
+            recEgl = surf
+            recW = w
+            recH = h
+            return true
+        }
+
+        fun detachRecorder() {
+            val s = recEgl ?: return
+            runCatching { EGL14.eglDestroySurface(EGL14.eglGetCurrentDisplay(), s) }
+            recEgl = null
+            recW = 0
+            recH = 0
+        }
         private val texMatrix = FloatArray(16)
 
         private val histW = 160
@@ -172,6 +246,7 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
             uContrast = GLES30.glGetUniformLocation(program, "uContrast")
             uSat = GLES30.glGetUniformLocation(program, "uSat")
             uTemp = GLES30.glGetUniformLocation(program, "uTemp")
+            uClarity = GLES30.glGetUniformLocation(program, "uClarity")
             uTint = GLES30.glGetUniformLocation(program, "uTint")
             uPeaking = GLES30.glGetUniformLocation(program, "uPeaking")
             uZebra = GLES30.glGetUniformLocation(program, "uZebra")
@@ -253,20 +328,59 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
             st.getTransformMatrix(texMatrix)
 
             drawScene(0, width, height)
+            teeFrame(st)
 
             val now = System.currentTimeMillis()
             if (now - lastHist > 150 && fboReady && program != 0) {
                 lastHist = now
-                drawScene(fbo, histW, histH)
                 GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo)
+                drawScene(fbo, histW, histH)
                 histBuf.position(0)
                 GLES30.glReadPixels(0, 0, histW, histH, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, histBuf)
                 GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
                 histBuf.position(0)
                 com.nullsec.opticore.core.Native.histogram(histBuf, histW, histH, histBins)
                 val copy = histBins.copyOf()
-                post { listener?.onHistogram(copy) }
+                val skin = skinRatioOf(histBuf, histW, histH)
+                post { listener?.onHistogram(copy); listener?.onScene(skin) }
             }
+        }
+
+        /** 同一套调色再画一遍到录像面。 */
+        private fun teeFrame(st: SurfaceTexture) {
+            val egl = recEgl ?: return
+            if (recW <= 0 || recH <= 0) return
+            runCatching {
+                val dpy = EGL14.eglGetCurrentDisplay()
+                val ctx = EGL14.eglGetCurrentContext()
+                if (dpy == EGL14.EGL_NO_DISPLAY || ctx == EGL14.EGL_NO_CONTEXT) return
+                val win = EGL14.eglGetCurrentSurface(EGL14.EGL_DRAW)
+                if (!EGL14.eglMakeCurrent(dpy, egl, egl, ctx)) return
+                drawScene(0, recW, recH)
+                EGLExt.eglPresentationTimeANDROID(dpy, egl, st.timestamp)
+                EGL14.eglSwapBuffers(dpy, egl)
+                EGL14.eglMakeCurrent(dpy, win, win, ctx)
+            }
+        }
+
+        /** 肤色像素占比：YCbCr 双阈值，用来判断画面主体是人还是物。 */
+        private fun skinRatioOf(buf: ByteBuffer, w: Int, h: Int): Float {
+            var hit = 0
+            var i = 0
+            val total = w * h
+            val stride = 8   // 每两个像素取一个，够判定场景，CPU 少一半
+            while (i < total * 4) {
+                val r = buf.get(i).toInt() and 0xFF
+                val g = buf.get(i + 1).toInt() and 0xFF
+                val b = buf.get(i + 2).toInt() and 0xFF
+                val y = 0.299 * r + 0.587 * g + 0.114 * b
+                val cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b
+                val cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b
+                if (y > 45 && cb > 77 && cb < 127 && cr > 133 && cr < 173) hit++
+                i += stride
+            }
+            val n = total * 4 / stride
+            return if (n == 0) 0f else hit.toFloat() / n
         }
 
         private fun drawScene(target: Int, w: Int, h: Int) {
@@ -287,6 +401,7 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
             GLES30.glUniform1f(uContrast, contrast)
             GLES30.glUniform1f(uSat, saturation)
             GLES30.glUniform1f(uTemp, temp)
+            GLES30.glUniform1f(uClarity, clarity)
             GLES30.glUniform1f(uTint, tint)
             GLES30.glUniform2f(uTexel, 1f / size.width, 1f / size.height)
             GLES30.glUniform1f(uFlip, if (mirror) 1f else 0f)
@@ -308,7 +423,9 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
             GLES30.glUniformMatrix2fv(uRot, 1, false, floatArrayOf(cs, -sn, sn, cs), 0)
             GLES30.glUniform2f(uUvOffset, 0f, 0f)
 
-            val swapped = rot == 90 || rot == 270
+            // SurfaceTexture 自带变换可能已经含 90°，按矩阵判定，否则比例会算错导致拉伸
+            val hintRotated = kotlin.math.abs(texMatrix[1]) > 0.5f || kotlin.math.abs(texMatrix[4]) > 0.5f
+            val swapped = hintRotated != (rot == 90 || rot == 270)
             val tw = if (swapped) size.height else size.width
             val th = if (swapped) size.width else size.height
             val viewAspect = w.toFloat() / h.toFloat()
@@ -384,6 +501,7 @@ uniform samplerExternalOES uTex;
 uniform sampler3D uLut;
 uniform float uExposure, uContrast, uSat, uTemp, uTint;
 uniform float uPeaking, uZebra, uZebraTh, uLutOn;
+uniform float uClarity;
 uniform vec2 uTexel;
 uniform float uFlip;
 in vec2 vUv;
@@ -399,6 +517,18 @@ void main(){
     c.r *= 1.0 + 0.15 * uTemp;
     c.b *= 1.0 - 0.15 * uTemp;
     c.g *= 1.0 + 0.10 * uTint;
+    // 局部对比：拿邻域四点的亮度做低频，只在真边缘上补高频，色度不动，所以不会出彩边
+    if (uClarity > 0.001) {
+        float l0 = luma(c);
+        float lo = (luma(texture(uTex, uv + vec2(uTexel.x, 0.0)).rgb)
+                  + luma(texture(uTex, uv - vec2(uTexel.x, 0.0)).rgb)
+                  + luma(texture(uTex, uv + vec2(0.0, uTexel.y)).rgb)
+                  + luma(texture(uTex, uv - vec2(0.0, uTexel.y)).rgb)) * 0.25;
+        float hp = l0 - lo;
+        float w = smoothstep(0.015, 0.18, abs(hp));
+        float add = hp * w * uClarity * 2.2 * (1.0 - clamp(l0, 0.0, 1.0));
+        c += vec3(add);
+    }
     c = clamp(c, 0.0, 1.0);
     if (uLutOn > 0.5) c = texture(uLut, c).rgb;
     if (uPeaking > 0.5) {

@@ -47,6 +47,7 @@ import com.nullsec.opticore.gl.PreviewView
 import com.nullsec.opticore.ui.AboutView
 import com.nullsec.opticore.ui.ArcSliderView
 import com.nullsec.opticore.ui.HistogramView
+import com.nullsec.opticore.ui.VideoPlayerView
 import com.nullsec.opticore.ui.OverlayView
 import java.io.File
 import kotlin.math.abs
@@ -91,16 +92,46 @@ class MainActivity : Activity() {
     private lateinit var actionRow: LinearLayout
     private lateinit var flashBtn: FlashIcon
     private lateinit var gearBtn: GearIcon
+    private lateinit var topDock: LinearLayout
     private lateinit var flipBtn: FlipIcon
     private var flash = 0
     private var compact = false
     private var rotOffset = 0
     private var displayRot = 0
+    private var adaptive = true
+    private var sceneSkin = 0f
+    private var stillSat = 1f
+    private var stillCon = 0f
+    private var stillTemp = 0f
+    private var photoRot = 0
+
+    /**
+     * 场景自适应：按肤色像素占比把画面分成"人像"和"物体"两档。
+     * 人像 -> 保肤色（略降饱和、降对比、轻暖）；物体 -> 提鲜（升饱和、加对比）。
+     * 用慢速 EMA 平滑，避免手在镜头前晃一下就跳色。
+     */
+    private fun onSceneSample(v: Float) {
+        sceneSkin = sceneSkin * 0.82f + v * 0.18f
+        if (!adaptive || manualMode) return
+        val human = sceneSkin > 0.10f
+        val sat = if (human) 0.97f else 1.10f
+        val con = if (human) -0.03f else 0.05f
+        val tmp = if (human) 0.035f else 0f
+        val cla = if (human) 0.02f else 0.12f
+        if (abs(sat - preview.saturation) > 0.004f) preview.saturation = sat
+        if (abs(con - preview.contrast) > 0.004f) preview.contrast = con
+        if (abs(tmp - preview.temp) > 0.004f) preview.temp = tmp
+        if (abs(cla - preview.clarity) > 0.004f) preview.clarity = cla
+        stillSat = sat
+        stillCon = con
+        stillTemp = tmp
+    }
     private lateinit var thumb: ImageView
     private lateinit var countOverlay: TextView
     private var zoom = 1f
     private var timerSec = 0
     private var lastMediaUri: Uri? = null
+    private var lastMediaIsVideo = false
 
     private var controller: CameraController? = null
     private var caps: Caps? = null
@@ -146,10 +177,6 @@ class MainActivity : Activity() {
     }
 
     private fun immersive() {
-        window.setFlags(
-            android.view.WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-            android.view.WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-        )
         @Suppress("DEPRECATION")
         window.decorView.systemUiVisibility = (View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                 or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
@@ -195,7 +222,10 @@ class MainActivity : Activity() {
         }
         root.addView(fallback, FrameLayout.LayoutParams(-1, -1))
 
-        overlay = OverlayView(this)
+        overlay = OverlayView(this).apply {
+            isClickable = false
+            isFocusable = false
+        }
         root.addView(overlay, FrameLayout.LayoutParams(-1, -1))
 
         countOverlay = TextView(this).apply {
@@ -208,7 +238,7 @@ class MainActivity : Activity() {
         root.addView(countOverlay, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
 
         // 顶部信息坞
-        val top = LinearLayout(this).apply {
+        topDock = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(18), dp(38), dp(14), 0)
@@ -220,18 +250,22 @@ class MainActivity : Activity() {
             typeface = Typeface.MONOSPACE
             text = "OPTI CORE\n正在初始化"
         }
-        top.addView(status, LinearLayout.LayoutParams(0, -2, 1f))
+        topDock.addView(status, LinearLayout.LayoutParams(0, -2, 1f))
 
         hist = HistogramView(this)
-        top.addView(hist, LinearLayout.LayoutParams(dp(104), dp(42)).apply { marginEnd = dp(2) })
+        topDock.addView(hist, LinearLayout.LayoutParams(dp(104), dp(42)).apply { marginEnd = dp(2) })
 
         flashBtn = FlashIcon(this).apply { setOnClickListener { cycleFlash() } }
-        top.addView(flashBtn, LinearLayout.LayoutParams(dp(40), dp(40)))
+        topDock.addView(flashBtn, LinearLayout.LayoutParams(dp(40), dp(40)))
 
         gearBtn = GearIcon(this).apply { setOnClickListener { togglePanel() } }
-        top.addView(gearBtn, LinearLayout.LayoutParams(dp(40), dp(40)))
+        topDock.addView(gearBtn, LinearLayout.LayoutParams(dp(40), dp(40)))
 
-        root.addView(top, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
+        // 顶上/底部托盘必须自己吃掉点击：留白处漏到取景器上会变成对焦手势，
+        // 用起来就像"按钮点不动"。
+        topDock.isClickable = true
+        topDock.setOnClickListener { }
+        root.addView(topDock, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
 
 
         // 底部托盘：整块深色底，信息不再压在画面上
@@ -276,9 +310,9 @@ class MainActivity : Activity() {
 
         timer = TextView(this).apply {
             setTextColor(Color.parseColor("#FF5A5A"))
-            textSize = 12f
-            letterSpacing = 0.16f
-            typeface = Typeface.MONOSPACE
+            textSize = 14f
+            letterSpacing = 0.18f
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
             gravity = Gravity.CENTER
             text = "00:00"
             visibility = View.GONE
@@ -332,6 +366,11 @@ class MainActivity : Activity() {
                 setStroke(dp(1), Color.parseColor("#33FFFFFF"))
             }
             setOnClickListener { openGallery() }
+            setOnLongClickListener {
+                lastMediaUri?.let { u ->
+                    if (lastMediaIsVideo) { playVideo(u); true } else { openGallery(); true }
+                } ?: false
+            }
         }
         leftGroup.addView(thumb, LinearLayout.LayoutParams(dp(42), dp(42)))
         presetChip = chip("NEUTRAL") { cyclePreset() }
@@ -351,8 +390,18 @@ class MainActivity : Activity() {
 
         deck.addView(actionRow, LinearLayout.LayoutParams(-1, -2))
 
+        deck.isClickable = true
+        deck.setOnClickListener { }
         root.addView(deck, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        // 托盘最后加入且提到最上层，保证按钮永远压在取景器之上收得到点击
+        deck.bringToFront()
         setContentView(root)
+        root.setOnApplyWindowInsetsListener { _, insets ->
+            @Suppress("DEPRECATION")
+            val bottom = insets.systemWindowInsetBottom
+            actionRow.setPadding(dp(18), dp(2), dp(18), dp(30) + bottom)
+            insets
+        }
         applyProfile()
     }
 
@@ -483,6 +532,8 @@ class MainActivity : Activity() {
             append('\n')
             append(String.format("%.1fMP · %d×%d", mp, c.sensorW, c.sensorH))
             if (mode == Mode.PRO) {
+                val faces = controller?.faceCount ?: 0
+                if (faces > 0) append(" · 人脸").append(faces)
                 if (manualMode) append(" · M")
                 if (afLock) append(" · LOCK")
                 if (frames > 1) append(" · ${frames}F")
@@ -607,12 +658,32 @@ class MainActivity : Activity() {
 
         val ioRow = row()
         ioRow.addView(toggle("导入 .cube", false) { pickLut() })
+        ioRow.addView(toggle("场景自适应", adaptive) { on ->
+            adaptive = on
+            if (!on) {
+                preview.saturation = 1f
+                preview.contrast = 0f
+                preview.temp = 0f
+                preview.clarity = 0f
+                stillSat = 1f
+                stillCon = 0f
+                stillTemp = 0f
+            } else {
+                applyPreset()
+            }
+        })
         ioRow.addView(toggle("方向 +90", false) {
             rotOffset = (rotOffset + 90) % 360
             applyProfile()
             toast("预览方向补偿 $rotOffset°")
         })
-        ioRow.addView(toggle("关于", false) { about.visibility = View.VISIBLE })
+        ioRow.addView(toggle("照片方向", false) {
+            photoRot = (photoRot + 90) % 360
+            controller?.photoRotOffset = photoRot
+            controller?.updateRepeating()
+            toast("照片方向 +$photoRot°")
+        })
+        ioRow.addView(toggle("关于", false) { showAbout() })
         panel.addView(ioRow)
     }
 
@@ -756,7 +827,7 @@ class MainActivity : Activity() {
         override fun run() {
             if (controller?.recording != true) return
             val s = (System.currentTimeMillis() - recStartAt) / 1000
-            timer.text = String.format("● %02d:%02d", s / 60, s % 60)
+            timer.text = String.format("● REC %02d:%02d", s / 60, s % 60)
             ui.postDelayed(this, 500)
         }
     }
@@ -765,29 +836,49 @@ class MainActivity : Activity() {
         val c = controller ?: return
         if (c.recording) {
             ui.removeCallbacks(recTick)
+            preview.detachRecorderSync()
             val f = c.stopRecording()
             shutterBtn.recording = false
             shutterBtn.invalidate()
             timer.text = "00:00"
+            refreshStatus()
             if (f == null) { toast("录像未写入"); return }
             val ok = Storage.publishVideo(this, f, "OC_${Storage.stamp()}.mp4")
             f.delete()
             toast(if (ok) "录像已保存" else "写入相册失败")
-            refreshStatus()
+            refreshThumb()
             return
         }
+
         val target = Storage.tempFile(this, "mp4")
-        if (!c.startRecording(target)) {
+        val surf = c.prepareRecording(target)
+        if (surf == null) {
             target.delete()
             toast("录像启动失败")
             return
         }
-        shutterBtn.recording = true
-        shutterBtn.invalidate()
-        recStartAt = System.currentTimeMillis()
-        timer.text = "● 00:00"
-        ui.post(recTick)
-        toast("录制中")
+        val rs = c.currentRecordSize()
+        preview.attachRecorder(surf, rs.width, rs.height) { ok ->
+            if (!ok) {
+                toast("滤镜通道建立失败，本次不录像")
+                c.stopRecording()
+                target.delete()
+                return@attachRecorder
+            }
+            if (!c.startRecording()) {
+                preview.detachRecorderSync()
+                c.stopRecording()
+                target.delete()
+                toast("录像启动失败")
+                return@attachRecorder
+            }
+            shutterBtn.recording = true
+            shutterBtn.invalidate()
+            recStartAt = System.currentTimeMillis()
+            timer.text = "● 00:00"
+            ui.post(recTick)
+            refreshStatus()
+        }
     }
 
     // ------------------------------------------------------------- 变焦 / 定时 / 相册
@@ -832,6 +923,7 @@ class MainActivity : Activity() {
         flashBtn.invalidate()
         controller?.flash = flash
         controller?.updateRepeating()
+        controller?.updateRepeating()
         toast(listOf("闪光灯 关", "闪光灯 自动", "闪光灯 强制", "手电筒常亮")[flash])
     }
 
@@ -848,6 +940,7 @@ class MainActivity : Activity() {
         }
         preview.extraRot = -displayRot + rotOffset
         controller?.deviceRotation = displayRot
+        topDock.setPadding(dp(18), if (compact) dp(10) else dp(38), dp(14), 0)
         val sz = if (compact) dp(64) else dp(78)
         shutterBtn.layoutParams = LinearLayout.LayoutParams(sz, sz)
         shutterBtn.requestLayout()
@@ -897,31 +990,64 @@ class MainActivity : Activity() {
             toast("还没有拍过照片")
             return
         }
+        if (lastMediaIsVideo) { playVideo(uri); return }
         runCatching {
             startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "image/*")
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
         }.onFailure { toast("没有可用的相册应用") }
     }
 
-    /** 取 DCIM/OptiCore 里最新一张做缩略图，顺带给相册入口。 */
+    private var player: VideoPlayerView? = null
+
+    /** 自带回放器：倍速、暂停、不拉伸。 */
+    private fun playVideo(uri: Uri) {
+        player?.let { old -> runCatching { root.removeView(old) }; old.release() }
+        lateinit var p: VideoPlayerView
+        p = VideoPlayerView(this, uri) {
+            runCatching { root.removeView(p) }
+            p.release()
+            player = null
+            deck.bringToFront()
+        }
+        player = p
+        root.addView(p, FrameLayout.LayoutParams(-1, -1))
+        p.bringToFront()
+    }
+
+    private fun showAbout() {
+        about.visibility = View.VISIBLE
+        about.bringToFront()
+    }
+
+    /** 取 DCIM/Movies/OptiCore 里最新的一项做缩略图，图片和视频都算。 */
     private fun refreshThumb() {
         Thread {
-            val uri = runCatching {
+            data class Latest(val uri: Uri, val at: Long, val video: Boolean)
+
+            fun newest(collection: Uri, relPath: String, video: Boolean): Latest? = runCatching {
                 contentResolver.query(
-                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                    arrayOf(MediaStore.Images.Media._ID),
-                    MediaStore.Images.Media.RELATIVE_PATH + " LIKE ?",
-                    arrayOf("DCIM/OptiCore%"),
-                    MediaStore.Images.Media.DATE_ADDED + " DESC"
-                )?.use { c -> if (c.moveToFirst()) ContentUris.withAppendedId(
-                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI, c.getLong(0)
-                ) else null }
-            }.getOrNull() ?: return@Thread
+                    collection,
+                    arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DATE_ADDED),
+                    MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ?",
+                    arrayOf(relPath),
+                    MediaStore.MediaColumns.DATE_ADDED + " DESC"
+                )?.use { c ->
+                    if (!c.moveToFirst()) null
+                    else Latest(ContentUris.withAppendedId(collection, c.getLong(0)), c.getLong(1), video)
+                }
+            }.getOrNull()
+
+            val img = newest(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "DCIM/OptiCore%", false)
+            val vid = newest(
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "Movies/OptiCore%", true
+            ) ?: newest(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "DCIM/OptiCore%", true)
+            val best = listOfNotNull(img, vid).maxByOrNull { it.at } ?: return@Thread
             val bmp = runCatching {
-                contentResolver.loadThumbnail(uri, Size(dp(68), dp(68)), null)
+                contentResolver.loadThumbnail(best.uri, Size(dp(68), dp(68)), null)
             }.getOrNull()
             ui.post {
-                lastMediaUri = uri
+                lastMediaUri = best.uri
+                lastMediaIsVideo = best.video
                 if (bmp != null) thumb.setImageBitmap(bmp)
             }
         }.start()
@@ -935,7 +1061,7 @@ class MainActivity : Activity() {
         val c = controller ?: return
         val evScale = 2.0.pow((ev * 0.12).toDouble()).toFloat()
         c.shoot(
-            frames, evScale, 0f, 1f, 0f, 0f, 0.55f,
+            frames, evScale, stillCon, stillSat, stillTemp, 0f, 0.55f,
             customLut ?: Presets.lutFor(presetId), wantDng,
             { msg -> ui.post { toast(msg); refreshThumb() } },
             { err -> ui.post { toast(err) } }
@@ -948,9 +1074,13 @@ class MainActivity : Activity() {
         cameraIds = Capabilities.listCameras(this)
         if (cameraIds.isEmpty()) { toast("无可用摄像头"); return }
 
-        about = AboutView(this, Native.version())
+        about = AboutView(this, Native.version()) {
+            deck.bringToFront()
+            refreshThumb()
+        }
         about.visibility = View.GONE
         root.addView(about, FrameLayout.LayoutParams(-1, -1))
+        deck.bringToFront()
 
         val mgr = getSystemService(CAMERA_SERVICE) as android.hardware.camera2.CameraManager
         cameraIndex = cameraIds.indexOfFirst {
@@ -959,10 +1089,12 @@ class MainActivity : Activity() {
         }.coerceAtLeast(0)
 
         val camId = cameraIds[cameraIndex]
-        preview.previewSize = Capabilities.previewSize(this, camId)
+        val pvSize = Capabilities.previewSize(this, camId)
+        preview.previewSize = pvSize
 
         val ctl = CameraController(this)
         ctl.cameraId = camId
+        ctl.outputAspect = pvSize.width.toFloat() / pvSize.height.toFloat()
         controller = ctl
         ctl.callback = object : CameraController.Callback {
             override fun onCapabilities(c: Caps) {
@@ -988,6 +1120,10 @@ class MainActivity : Activity() {
 
             override fun onHistogram(bins: IntArray) {
                 ui.post { hist.setBins(bins) }
+            }
+
+            override fun onScene(skinRatio: Float) {
+                ui.post { onSceneSample(skinRatio) }
             }
 
             override fun onGlError(message: String) {

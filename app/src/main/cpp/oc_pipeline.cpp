@@ -123,6 +123,12 @@ namespace oc {
             case 7: // Night — shadow lift, blue protection
                 p = {0.06f, 0.14f, -0.05f, 0.f, 0.90f, 0.02f, 0.f, 1.08f};
                 break;
+            case 8: // Portrait — 低反差、holds highlights, skin 不被推饱和
+                p = {0.045f, 0.16f, 0.035f, 0.015f, 1.03f, -0.06f, 0.f, 0.99f};
+                break;
+            case 9: // Object — 静物/物体：饱和度与局部反差推高，色相不动
+                p = {0.015f, 0.07f, 0.015f, 0.f, 1.26f, 0.14f, 0.f, 1.0f};
+                break;
             default: // Neutral
                 p = {0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 1.f};
                 break;
