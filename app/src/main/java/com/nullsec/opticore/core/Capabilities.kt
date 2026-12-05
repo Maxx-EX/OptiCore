@@ -30,7 +30,11 @@ data class Caps(
     val ccm: FloatArray,
     val gains: FloatArray,
     val supportsManualSensor: Boolean,
-    val sensorOrientation: Int
+    val sensorOrientation: Int,
+    val maxZoom: Float,
+    val activeLeft: Int,
+    val activeTop: Int,
+    val hasFlash: Boolean
 ) {
     val pathLabel: String get() = if (hasRaw) "RAW16" else "YUV"
     val maxPixels: Int get() = yuvSizes.maxOfOrNull { it.width * it.height } ?: 0
@@ -95,7 +99,12 @@ object Capabilities {
             ccm = ccm,
             gains = gains,
             supportsManualSensor = manual,
-            sensorOrientation = c.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+            sensorOrientation = c.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90,
+            maxZoom = (c.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f)
+                .coerceIn(1f, 10f),
+            activeLeft = act?.left ?: 0,
+            activeTop = act?.top ?: 0,
+            hasFlash = c.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) ?: false
         )
     }
 

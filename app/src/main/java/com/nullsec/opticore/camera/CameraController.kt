@@ -82,6 +82,9 @@ class CameraController(private val ctx: Context) {
     var manualWb = false
     var focusDiag = 0f
     var afLocked = false
+    var zoom = 1f
+    var flash = 0        // 0 关 / 1 自动 / 2 强制 / 3 常亮
+    var deviceRotation = 0
 
     private var resultCcm: FloatArray? = null
     private var resultGains: FloatArray? = null
@@ -287,7 +290,18 @@ class CameraController(private val ctx: Context) {
             )
         } else {
             put(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-            put(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+            val ae = when (flash) {
+                1 -> CaptureRequest.CONTROL_AE_MODE_ON_AUTO_FLASH
+                2 -> CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH
+                else -> CaptureRequest.CONTROL_AE_MODE_ON
+            }
+            put(CaptureRequest.CONTROL_AE_MODE, ae)
+            runCatching {
+                b.set(
+                    CaptureRequest.FLASH_MODE,
+                    if (flash == 3) CaptureRequest.FLASH_MODE_TORCH else CaptureRequest.FLASH_MODE_OFF
+                )
+            }
             put(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO)
             put(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, ev.coerceIn(c.evMin, c.evMax))
             if (afLocked && c.focusMax > 0f) {
@@ -297,7 +311,39 @@ class CameraController(private val ctx: Context) {
                 put(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
             }
         }
+
+        // 数字变焦走 SCALER_CROP_REGION，坐标在有效阵列空间里
+        if (c.sensorW > 0 && c.sensorH > 0) {
+            val z = zoom.coerceIn(1f, c.maxZoom)
+            if (z > 1.001f) {
+                val cw = (c.sensorW / z).toInt().coerceAtLeast(16)
+                val chh = (c.sensorH / z).toInt().coerceAtLeast(16)
+                val cx = c.activeLeft + (c.sensorW - cw) / 2
+                val cy = c.activeTop + (c.sensorH - chh) / 2
+                runCatching {
+                    b.set(
+                        CaptureRequest.SCALER_CROP_REGION,
+                        android.graphics.Rect(cx, cy, cx + cw, cy + chh)
+                    )
+                }
+            } else {
+                runCatching {
+                    b.set(
+                        CaptureRequest.SCALER_CROP_REGION,
+                        android.graphics.Rect(
+                            c.activeLeft, c.activeTop,
+                            c.activeLeft + c.sensorW, c.activeTop + c.sensorH
+                        )
+                    )
+                }
+            }
+        }
+        // 反馈给 UI 的实际 ISO/曝光值，便于手动模式显示
+        lastRequestIso = if (manual) iso else lastIso
     }
+
+    var lastRequestIso: Int = 0
+        private set
 
     fun updateRepeating() {
         if (recording) return
@@ -348,6 +394,11 @@ class CameraController(private val ctx: Context) {
             s.capture(b.build(), resultCb, handler)
             handler?.postDelayed({ requestPreview() }, 900)
         }
+    }
+
+    fun applyZoom(z: Float) {
+        zoom = z.coerceIn(1f, caps?.maxZoom ?: 1f)
+        updateRepeating()
     }
 
     fun lockAfAe(lock: Boolean) {
@@ -696,7 +747,7 @@ class CameraController(private val ctx: Context) {
         bmp.copyPixelsFromBuffer(out)
 
         // 竖直锁定下把 sensor 方向补回正立（DNG 保留原始像素排布）
-        val deg = caps?.sensorOrientation ?: 0
+        val deg = (((caps?.sensorOrientation ?: 0) - deviceRotation) % 360 + 360) % 360
         if (deg != 0) {
             bmp = runCatching {
                 val m = android.graphics.Matrix().apply { postRotate(deg.toFloat()) }

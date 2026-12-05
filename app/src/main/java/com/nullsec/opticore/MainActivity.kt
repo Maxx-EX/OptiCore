@@ -9,10 +9,13 @@ import android.content.pm.PackageManager
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Point
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.content.ContentUris
 import android.hardware.camera2.CameraCharacteristics
+import android.provider.MediaStore
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -21,12 +24,15 @@ import android.util.Size
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.ScaleGestureDetector
+import android.view.animation.DecelerateInterpolator
 import android.view.View
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -47,6 +53,7 @@ import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 class MainActivity : Activity() {
 
@@ -76,6 +83,24 @@ class MainActivity : Activity() {
     private var recStartAt = 0L
     private var crashFile: File? = null
     private var crashLine: String? = null
+    private lateinit var autoChip: TextView
+    private lateinit var timerChip: TextView
+    private lateinit var zoomRow: LinearLayout
+    private val zoomChips = ArrayList<TextView>()
+    private lateinit var deck: LinearLayout
+    private lateinit var actionRow: LinearLayout
+    private lateinit var flashBtn: FlashIcon
+    private lateinit var gearBtn: GearIcon
+    private lateinit var flipBtn: FlipIcon
+    private var flash = 0
+    private var compact = false
+    private var rotOffset = 0
+    private var displayRot = 0
+    private lateinit var thumb: ImageView
+    private lateinit var countOverlay: TextView
+    private var zoom = 1f
+    private var timerSec = 0
+    private var lastMediaUri: Uri? = null
 
     private var controller: CameraController? = null
     private var caps: Caps? = null
@@ -107,6 +132,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         installCrashHandler()
         immersive()
         buildUi()
@@ -172,6 +198,15 @@ class MainActivity : Activity() {
         overlay = OverlayView(this)
         root.addView(overlay, FrameLayout.LayoutParams(-1, -1))
 
+        countOverlay = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 64f
+            typeface = Typeface.MONOSPACE
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+        }
+        root.addView(countOverlay, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+
         // 顶部信息坞
         val top = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -188,32 +223,37 @@ class MainActivity : Activity() {
         top.addView(status, LinearLayout.LayoutParams(0, -2, 1f))
 
         hist = HistogramView(this)
-        top.addView(hist, LinearLayout.LayoutParams(dp(104), dp(42)).apply { marginEnd = dp(4) })
+        top.addView(hist, LinearLayout.LayoutParams(dp(104), dp(42)).apply { marginEnd = dp(2) })
+
+        flashBtn = FlashIcon(this).apply { setOnClickListener { cycleFlash() } }
+        top.addView(flashBtn, LinearLayout.LayoutParams(dp(40), dp(40)))
+
+        gearBtn = GearIcon(this).apply { setOnClickListener { togglePanel() } }
+        top.addView(gearBtn, LinearLayout.LayoutParams(dp(40), dp(40)))
+
         root.addView(top, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
 
 
-        // 底部控制
-        val bottom = LinearLayout(this).apply {
+        // 底部托盘：整块深色底，信息不再压在画面上
+        deck = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.BOTTOM
+            setBackgroundColor(Color.parseColor("#0B0B0B"))
         }
+        deck.addView(
+            View(this).apply { setBackgroundColor(Color.parseColor("#1FFFFFFF")) },
+            LinearLayout.LayoutParams(-1, dp(1))
+        )
 
-        // 模式切换：标准 / 专业 / 录像（贴底部，拇指区）
-        modeBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(dp(14), dp(2), dp(14), dp(8))
+        panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(10), dp(18), dp(14))
+            visibility = View.GONE
         }
-        Mode.values().forEach { m ->
-            val v = chip(m.label) { setMode(m) }
-            v.tag = m
-            modeBar.addView(v)
-        }
-        bottom.addView(modeBar, LinearLayout.LayoutParams(-1, -2))
+        deck.addView(panel, LinearLayout.LayoutParams(-1, -2))
 
         arc = ArcSliderView(this)
         arc.visibility = View.GONE
-        bottom.addView(arc, LinearLayout.LayoutParams(-1, dp(150)))
+        deck.addView(arc, LinearLayout.LayoutParams(-1, dp(150)))
 
         val paramRow = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
@@ -222,56 +262,98 @@ class MainActivity : Activity() {
         chipsRow = paramRow
         val chips = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(dp(14), dp(6), dp(14), dp(2))
+            setPadding(dp(14), dp(4), dp(14), dp(2))
         }
         P.values().forEach { p ->
             chips.addView(chip(p.label) { selectParam(p) }.also { it.tag = p })
         }
-        chips.addView(chip("⋯") { togglePanel() })
-        chips.addView(chip("AUTO") { toggleAuto() })
+        chips.addView(chip("\u22EF") { togglePanel() })
+        autoChip = chip("AUTO") { toggleAuto() }
+        chips.addView(autoChip)
         chipsBar = chips
         paramRow.addView(chips)
-        bottom.addView(paramRow, LinearLayout.LayoutParams(-1, -2))
+        deck.addView(paramRow, LinearLayout.LayoutParams(-1, -2))
 
         timer = TextView(this).apply {
             setTextColor(Color.parseColor("#FF5A5A"))
-            textSize = 11f
-            letterSpacing = 0.12f
+            textSize = 12f
+            letterSpacing = 0.16f
             typeface = Typeface.MONOSPACE
             gravity = Gravity.CENTER
             text = "00:00"
             visibility = View.GONE
-            setPadding(0, 0, 0, dp(4))
+            setPadding(0, dp(6), 0, dp(2))
         }
-        bottom.addView(timer, LinearLayout.LayoutParams(-1, -2))
+        deck.addView(timer, LinearLayout.LayoutParams(-1, -2))
 
-        val actionRow = LinearLayout(this).apply {
+        zoomRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(dp(14), dp(4), dp(14), dp(2))
+        }
+        listOf(1f, 2f, 3f).forEach { z ->
+            val v = chip(zoomLabel(z)) { setZoom(z) }
+            v.tag = z
+            zoomChips.add(v)
+            zoomRow.addView(v)
+        }
+        timerChip = chip("\u23F1 0s") { cycleTimer() }
+        zoomRow.addView(timerChip)
+        deck.addView(zoomRow, LinearLayout.LayoutParams(-1, -2))
+
+        modeBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(dp(14), dp(2), dp(14), dp(4))
+        }
+        Mode.values().forEach { m ->
+            val v = chip(m.label) { setMode(m) }
+            v.tag = m
+            modeBar.addView(v)
+        }
+        deck.addView(modeBar, LinearLayout.LayoutParams(-1, -2))
+
+        actionRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(22), dp(6), dp(22), dp(34))
+            setPadding(dp(18), dp(2), dp(18), dp(30))
         }
+
+        val leftGroup = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+        }
+        thumb = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            clipToOutline = true
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#242424"))
+                setStroke(dp(1), Color.parseColor("#33FFFFFF"))
+            }
+            setOnClickListener { openGallery() }
+        }
+        leftGroup.addView(thumb, LinearLayout.LayoutParams(dp(42), dp(42)))
         presetChip = chip("NEUTRAL") { cyclePreset() }
-        actionRow.addView(presetChip, LinearLayout.LayoutParams(0, -2, 1f).apply { gravity = Gravity.START })
+        leftGroup.addView(presetChip, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+        actionRow.addView(leftGroup, LinearLayout.LayoutParams(0, -2, 1f))
 
         shutterBtn = ShutterButton(this) { onShutter() }
-        actionRow.addView(shutterBtn, LinearLayout.LayoutParams(dp(76), dp(76)))
+        actionRow.addView(shutterBtn, LinearLayout.LayoutParams(dp(78), dp(78)))
 
-        val camChip = chip("1×") { switchCamera() }
-        actionRow.addView(camChip, LinearLayout.LayoutParams(0, -2, 1f).apply { gravity = Gravity.END })
-        camChip.gravity = Gravity.END or Gravity.CENTER_VERTICAL
-
-        bottom.addView(actionRow, LinearLayout.LayoutParams(-1, -2))
-
-        panel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(14), dp(18), dp(30))
-            setBackgroundColor(Color.argb(242, 8, 8, 8))
-            visibility = View.GONE
+        val rightGroup = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
         }
-        bottom.addView(panel, LinearLayout.LayoutParams(-1, -2))
+        flipBtn = FlipIcon(this) { switchCamera() }
+        rightGroup.addView(flipBtn, LinearLayout.LayoutParams(dp(44), dp(44)))
+        actionRow.addView(rightGroup, LinearLayout.LayoutParams(0, -2, 1f))
 
-        root.addView(bottom, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        deck.addView(actionRow, LinearLayout.LayoutParams(-1, -2))
+
+        root.addView(deck, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         setContentView(root)
+        applyProfile()
     }
 
     private fun chip(text: String, onClick: () -> Unit): TextView =
@@ -405,6 +487,8 @@ class MainActivity : Activity() {
                 if (afLock) append(" · LOCK")
                 if (frames > 1) append(" · ${frames}F")
             }
+            if (zoom > 1.01f) append(" · ").append(String.format("%.1f×", zoom))
+            if (timerSec > 0) append(" · ⏱${timerSec}s")
             crashLine?.let { append("\n⚠ ").append(it.take(60)) }
         }
     }
@@ -457,6 +541,8 @@ class MainActivity : Activity() {
             afLock = false
             overlay.locked = false
             pushToController()
+            autoChip.text = if (manualMode) "M" else "AUTO"
+            paintToggle(autoChip, manualMode)
             refreshStatus()
         }
     }
@@ -521,6 +607,11 @@ class MainActivity : Activity() {
 
         val ioRow = row()
         ioRow.addView(toggle("导入 .cube", false) { pickLut() })
+        ioRow.addView(toggle("方向 +90", false) {
+            rotOffset = (rotOffset + 90) % 360
+            applyProfile()
+            toast("预览方向补偿 $rotOffset°")
+        })
         ioRow.addView(toggle("关于", false) { about.visibility = View.VISIBLE })
         panel.addView(ioRow)
     }
@@ -628,11 +719,13 @@ class MainActivity : Activity() {
         mode = m
         styleModeBar()
         chipsRow.visibility = if (m == Mode.PRO) View.VISIBLE else View.GONE
-        hist.visibility = if (m == Mode.PRO) View.VISIBLE else View.GONE
+        hist.visibility = if (m == Mode.PRO && !compact) View.VISIBLE else View.GONE
         timer.visibility = if (m == Mode.VID) View.VISIBLE else View.GONE
-        arc.visibility = if (m == Mode.PRO && arcOpen) View.VISIBLE else View.GONE
+        arc.visibility = if (m == Mode.PRO && arcOpen && !compact) View.VISIBLE else View.GONE
         shutterBtn.video = (m == Mode.VID)
+        shutterBtn.recording = false
         shutterBtn.invalidate()
+        if (m == Mode.VID) timer.text = "00:00"
         if (m != Mode.PRO) {
             manualMode = false
             afLock = false
@@ -697,13 +790,154 @@ class MainActivity : Activity() {
         toast("录制中")
     }
 
+    // ------------------------------------------------------------- 变焦 / 定时 / 相册
+
+    private fun cycZoomLevels(): List<Float> {
+        val m = caps?.maxZoom ?: 1f
+        return if (m < 1.2f) listOf(1f) else listOf(1f, 2f, m.coerceAtMost(5f)).distinct()
+    }
+
+    private fun zoomLabel(z: Float): String =
+        if (abs(z - z.toInt()) < 0.05f) "${z.toInt()}\u00D7" else String.format("%.1f\u00D7", z)
+
+    private fun paintZoom() {
+        for (v in zoomChips) {
+            val z = v.tag as? Float ?: continue
+            val on = abs(z - zoom) < 0.05f
+            v.background = pill(
+                if (on) Color.argb(52, 0, 229, 255) else Color.argb(24, 255, 255, 255),
+                if (on) Color.parseColor("#00E5FF") else 0
+            )
+            v.setTextColor(if (on) Color.parseColor("#00E5FF") else Color.parseColor("#C8C8C8"))
+        }
+    }
+
+    private fun setZoomSilently(z: Float) {
+        zoom = z
+        controller?.applyZoom(z)
+        preview.zoom = z
+        paintZoom()
+    }
+
+    private fun setZoom(z: Float) {
+        val max = caps?.maxZoom ?: 1f
+        setZoomSilently(z.coerceIn(1f, max))
+        refreshStatus()
+    }
+
+    private fun cycleFlash() {
+        if (caps?.hasFlash != true) { toast("该机无闪光灯"); return }
+        flash = (flash + 1) % 4
+        flashBtn.mode = flash
+        flashBtn.invalidate()
+        controller?.flash = flash
+        controller?.updateRepeating()
+        toast(listOf("闪光灯 关", "闪光灯 自动", "闪光灯 强制", "手电筒常亮")[flash])
+    }
+
+    /** 横竖屏与尺寸档位：竖屏宽松，横屏压缩。 */
+    private fun applyProfile() {
+        compact = resources.configuration.orientation ==
+                android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        @Suppress("DEPRECATION")
+        displayRot = when (windowManager.defaultDisplay.rotation) {
+            android.view.Surface.ROTATION_90 -> 90
+            android.view.Surface.ROTATION_180 -> 180
+            android.view.Surface.ROTATION_270 -> 270
+            else -> 0
+        }
+        preview.extraRot = -displayRot + rotOffset
+        controller?.deviceRotation = displayRot
+        val sz = if (compact) dp(64) else dp(78)
+        shutterBtn.layoutParams = LinearLayout.LayoutParams(sz, sz)
+        shutterBtn.requestLayout()
+        actionRow.setPadding(dp(18), dp(2), dp(18), if (compact) dp(12) else dp(30))
+        zoomRow.visibility = if (compact) View.GONE else View.VISIBLE
+        hist.visibility = if (mode == Mode.PRO && !compact) View.VISIBLE else View.GONE
+        arc.visibility = if (mode == Mode.PRO && arcOpen && !compact) View.VISIBLE else View.GONE
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applyProfile()
+        refreshStatus()
+    }
+
+    private fun cycleTimer() {
+        timerSec = when (timerSec) { 0 -> 3; 3 -> 10; else -> 0 }
+        timerChip.text = "⏱ " + if (timerSec == 0) "0s" else "${timerSec}s"
+        timerChip.setTextColor(
+            if (timerSec == 0) Color.parseColor("#B0B0B0") else Color.parseColor("#00E5FF")
+        )
+    }
+
+    private fun countdownThen(action: () -> Unit) {
+        if (timerSec <= 0) { action(); return }
+        var left = timerSec
+        countOverlay.visibility = View.VISIBLE
+        countOverlay.text = "$left"
+        val r = object : Runnable {
+            override fun run() {
+                left--
+                if (left <= 0) {
+                    countOverlay.visibility = View.GONE
+                    action()
+                } else {
+                    countOverlay.text = "$left"
+                    ui.postDelayed(this, 1000)
+                }
+            }
+        }
+        ui.postDelayed(r, 1000)
+    }
+
+    private fun openGallery() {
+        val uri = lastMediaUri
+        if (uri == null) {
+            toast("还没有拍过照片")
+            return
+        }
+        runCatching {
+            startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "image/*")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+        }.onFailure { toast("没有可用的相册应用") }
+    }
+
+    /** 取 DCIM/OptiCore 里最新一张做缩略图，顺带给相册入口。 */
+    private fun refreshThumb() {
+        Thread {
+            val uri = runCatching {
+                contentResolver.query(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                    arrayOf(MediaStore.Images.Media._ID),
+                    MediaStore.Images.Media.RELATIVE_PATH + " LIKE ?",
+                    arrayOf("DCIM/OptiCore%"),
+                    MediaStore.Images.Media.DATE_ADDED + " DESC"
+                )?.use { c -> if (c.moveToFirst()) ContentUris.withAppendedId(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI, c.getLong(0)
+                ) else null }
+            }.getOrNull() ?: return@Thread
+            val bmp = runCatching {
+                contentResolver.loadThumbnail(uri, Size(dp(68), dp(68)), null)
+            }.getOrNull()
+            ui.post {
+                lastMediaUri = uri
+                if (bmp != null) thumb.setImageBitmap(bmp)
+            }
+        }.start()
+    }
+
     private fun shoot() {
+        countdownThen { doShoot() }
+    }
+
+    private fun doShoot() {
         val c = controller ?: return
         val evScale = 2.0.pow((ev * 0.12).toDouble()).toFloat()
         c.shoot(
             frames, evScale, 0f, 1f, 0f, 0f, 0.55f,
             customLut ?: Presets.lutFor(presetId), wantDng,
-            { msg -> ui.post { toast(msg) } },
+            { msg -> ui.post { toast(msg); refreshThumb() } },
             { err -> ui.post { toast(err) } }
         )
     }
@@ -733,6 +967,7 @@ class MainActivity : Activity() {
         ctl.callback = object : CameraController.Callback {
             override fun onCapabilities(c: Caps) {
                 caps = c
+                preview.mirror = c.lensLabel == "FRONT"
                 iso = ((c.isoMin + c.isoMax) / 4).coerceAtLeast(c.isoMin)
                 shutterNs = (1_000_000_000L / 60).coerceIn(c.shutterMinNs, c.shutterMaxNs)
                 ui.post { refreshStatus() }
@@ -767,10 +1002,20 @@ class MainActivity : Activity() {
 
         preview.cameraSurfaceOrNull()?.let { ctl.attachPreview(it) }
 
+        // 双指捏合变焦；双击 1× / 2× 切换；单指短按对焦；长按锁 AE/AF
+        val scale = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScale(d: ScaleGestureDetector): Boolean {
+                val next = (zoom * d.scaleFactor).coerceIn(1f, caps?.maxZoom ?: 1f)
+                if (abs(next - zoom) > 0.01f) setZoomSilently(next)
+                return true
+            }
+        })
+
         preview.setOnTouchListener(object : View.OnTouchListener {
             private var downAt = 0L
             private var x0 = 0f
             private var y0 = 0f
+            private var lastTapAt = 0L
             private val longPress = Runnable {
                 afLock = !afLock
                 ctl.lockAfAe(afLock)
@@ -780,6 +1025,8 @@ class MainActivity : Activity() {
             }
 
             override fun onTouch(v: View, e: MotionEvent): Boolean {
+                scale.onTouchEvent(e)
+                if (scale.isInProgress) { ui.removeCallbacks(longPress); return true }
                 when (e.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
                         downAt = System.currentTimeMillis()
@@ -795,12 +1042,20 @@ class MainActivity : Activity() {
                     }
                     MotionEvent.ACTION_UP -> {
                         ui.removeCallbacks(longPress)
-                        if (System.currentTimeMillis() - downAt < 400) {
-                            val nx = (e.x / v.width).coerceIn(0f, 1f)
-                            val ny = (e.y / v.height).coerceIn(0f, 1f)
-                            overlay.setFocus(nx, ny)
-                            ctl.tapFocus(nx, ny)
-                            ui.postDelayed({ overlay.tick() }, 700)
+                        val dt = System.currentTimeMillis() - downAt
+                        if (dt < 400) {
+                            val now = System.currentTimeMillis()
+                            if (now - lastTapAt < 300) {
+                                lastTapAt = 0
+                                setZoom(if (zoom > 1.05f) 1f else 2f.coerceAtMost(caps?.maxZoom ?: 1f))
+                            } else {
+                                lastTapAt = now
+                                val nx = (e.x / v.width).coerceIn(0f, 1f)
+                                val ny = (e.y / v.height).coerceIn(0f, 1f)
+                                overlay.setFocus(nx, ny)
+                                ctl.tapFocus(nx, ny)
+                                ui.postDelayed({ overlay.tick() }, 700)
+                            }
                         }
                         return true
                     }
@@ -819,6 +1074,7 @@ class MainActivity : Activity() {
             }
         }, 2500)
         setMode(Mode.STD)
+        refreshThumb()
         refreshStatus()
         ctl.updateRepeating()
     }
@@ -853,6 +1109,133 @@ class MainActivity : Activity() {
 
     private fun dp(v: Int): Int =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
+
+    /** 闪光灯：外圈 + 闪电，关/自动/强制/常亮四种表现。 */
+    private class FlashIcon(ctx: Context) : View(ctx) {
+        var mode = 0
+        private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = dp(1.2f)
+            color = Color.argb(110, 255, 255, 255)
+        }
+        private val bolt = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = Color.WHITE
+        }
+        private val tag = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = dp(8f)
+            typeface = Typeface.MONOSPACE
+        }
+
+        private fun dp(v: Float) = v * resources.displayMetrics.density
+
+        override fun onDraw(canvas: Canvas) {
+            val cx = width / 2f
+            val cy = height / 2f
+            val r = kotlin.math.min(cx, cy)
+            canvas.drawCircle(cx, cy, r - dp(5f), ring)
+
+            val k = r / 12f
+            val path = Path()
+            path.moveTo(cx + 2.4f * k, cy - 6.4f * k)
+            path.lineTo(cx - 3.2f * k, cy + 0.8f * k)
+            path.lineTo(cx - 0.2f * k, cy + 0.8f * k)
+            path.lineTo(cx - 1.6f * k, cy + 6.6f * k)
+            path.lineTo(cx + 3.4f * k, cy - 1.4f * k)
+            path.lineTo(cx + 0.4f * k, cy - 1.4f * k)
+            path.close()
+
+            when (mode) {
+                0 -> {
+                    bolt.style = Paint.Style.STROKE
+                    bolt.strokeWidth = dp(1.2f)
+                    bolt.color = Color.argb(120, 255, 255, 255)
+                }
+                3 -> {
+                    bolt.style = Paint.Style.FILL
+                    bolt.color = Color.parseColor("#00E5FF")
+                }
+                else -> {
+                    bolt.style = Paint.Style.FILL
+                    bolt.color = Color.WHITE
+                }
+            }
+            canvas.drawPath(path, bolt)
+            if (mode == 1) canvas.drawText("A", cx + r * 0.40f, cy + r * 0.74f, tag)
+            if (mode == 2) canvas.drawText("F", cx + r * 0.40f, cy + r * 0.74f, tag)
+        }
+    }
+
+    /** 前后摄切换：双向回转箭头。 */
+    private class FlipIcon(ctx: Context, private val onTap: () -> Unit) : View(ctx) {
+        private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = dp(1.4f)
+            color = Color.parseColor("#F0F0F0")
+            strokeCap = Paint.Cap.ROUND
+        }
+
+        private fun dp(v: Float) = v * resources.displayMetrics.density
+
+        override fun onDraw(canvas: Canvas) {
+            val cx = width / 2f
+            val cy = height / 2f
+            val r = kotlin.math.min(cx, cy) - dp(9f)
+            val box = android.graphics.RectF(cx - r, cy - r, cx + r, cy + r)
+            canvas.drawArc(box, 205f, 130f, false, p)
+            canvas.drawArc(box, 25f, 130f, false, p)
+
+            val a = Math.toRadians(335.0)
+            val ax = (cx + r * Math.cos(a)).toFloat()
+            val ay = (cy + r * Math.sin(a)).toFloat()
+            canvas.drawLine(ax, ay, ax - dp(5f), ay - dp(0.5f), p)
+            canvas.drawLine(ax, ay, ax - dp(0.5f), ay - dp(5f), p)
+
+            val b = Math.toRadians(155.0)
+            val bx = (cx + r * Math.cos(b)).toFloat()
+            val by = (cy + r * Math.sin(b)).toFloat()
+            canvas.drawLine(bx, by, bx + dp(5f), by + dp(0.5f), p)
+            canvas.drawLine(bx, by, bx + dp(0.5f), by + dp(5f), p)
+        }
+
+        override fun onTouchEvent(e: MotionEvent): Boolean {
+            if (e.actionMasked == MotionEvent.ACTION_UP) { performClick(); onTap() }
+            return true
+        }
+
+        override fun performClick(): Boolean {
+            super.performClick()
+            return true
+        }
+    }
+
+    /** 设置入口：齿轮。 */
+    private class GearIcon(ctx: Context) : View(ctx) {
+        private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = dp(1.3f)
+            color = Color.parseColor("#DCDCDC")
+            strokeCap = Paint.Cap.ROUND
+        }
+
+        private fun dp(v: Float) = v * resources.displayMetrics.density
+
+        override fun onDraw(canvas: Canvas) {
+            val cx = width / 2f
+            val cy = height / 2f
+            val r = kotlin.math.min(cx, cy) - dp(10f)
+            canvas.drawCircle(cx, cy, r * 0.50f, p)
+            for (i in 0 until 8) {
+                val a = Math.toRadians(i * 45.0)
+                val x0 = (cx + r * 0.70f * Math.cos(a)).toFloat()
+                val y0 = (cy + r * 0.70f * Math.sin(a)).toFloat()
+                val x1 = (cx + r * Math.cos(a)).toFloat()
+                val y1 = (cy + r * Math.sin(a)).toFloat()
+                canvas.drawLine(x0, y0, x1, y1, p)
+            }
+        }
+    }
 
     private class ShutterButton(ctx: Context, private val onTap: () -> Unit) : View(ctx) {
         var video = false

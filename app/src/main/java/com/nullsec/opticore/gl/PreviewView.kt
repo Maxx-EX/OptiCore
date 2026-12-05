@@ -46,6 +46,11 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
     @Volatile var peaking = false
     @Volatile var zebra = false
     @Volatile var zebraThreshold = 0.92f
+    @Volatile var mirror = false
+    /** 与相机裁剪倍率一致的预览放大。 */
+    @Volatile var zoom = 1f
+    /** 相对 SurfaceTexture 自带变换的额外旋转，用于横屏补偿。 */
+    @Volatile var extraRot = 0
 
     fun setLut(lut: FloatArray?) = queueEvent { renderer.uploadLut(lut) }
 
@@ -76,6 +81,7 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
         private var uTexMatrix = -1
         private var uUvScale = -1
         private var uUvOffset = -1
+        private var uRot = -1
         private var uExposure = -1
         private var uContrast = -1
         private var uSat = -1
@@ -86,6 +92,7 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
         private var uZebraTh = -1
         private var uLutOn = -1
         private var uTexel = -1
+        private var uFlip = -1
 
         private var size = Size(1280, 720)
         private val texMatrix = FloatArray(16)
@@ -160,6 +167,7 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
             uTexMatrix = GLES30.glGetUniformLocation(program, "uTexMatrix")
             uUvScale = GLES30.glGetUniformLocation(program, "uUvScale")
             uUvOffset = GLES30.glGetUniformLocation(program, "uUvOffset")
+            uRot = GLES30.glGetUniformLocation(program, "uRot")
             uExposure = GLES30.glGetUniformLocation(program, "uExposure")
             uContrast = GLES30.glGetUniformLocation(program, "uContrast")
             uSat = GLES30.glGetUniformLocation(program, "uSat")
@@ -170,6 +178,7 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
             uZebraTh = GLES30.glGetUniformLocation(program, "uZebraTh")
             uLutOn = GLES30.glGetUniformLocation(program, "uLutOn")
             uTexel = GLES30.glGetUniformLocation(program, "uTexel")
+            uFlip = GLES30.glGetUniformLocation(program, "uFlip")
         }
 
         private fun buildHistFbo() {
@@ -280,6 +289,7 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
             GLES30.glUniform1f(uTemp, temp)
             GLES30.glUniform1f(uTint, tint)
             GLES30.glUniform2f(uTexel, 1f / size.width, 1f / size.height)
+            GLES30.glUniform1f(uFlip, if (mirror) 1f else 0f)
 
             if (!simpleProgram) {
                 GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
@@ -291,17 +301,23 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
                 GLES30.glUniform1f(uZebraTh, zebraThreshold)
             }
 
+            val rot = ((extraRot % 360) + 360) % 360
+            val rad = Math.toRadians(rot.toDouble())
+            val cs = Math.cos(rad).toFloat()
+            val sn = Math.sin(rad).toFloat()
+            GLES30.glUniformMatrix2fv(uRot, 1, false, floatArrayOf(cs, -sn, sn, cs), 0)
+            GLES30.glUniform2f(uUvOffset, 0f, 0f)
+
+            val swapped = rot == 90 || rot == 270
+            val tw = if (swapped) size.height else size.width
+            val th = if (swapped) size.width else size.height
             val viewAspect = w.toFloat() / h.toFloat()
-            val texAspect = size.width.toFloat() / size.height.toFloat()
-            if (texAspect > viewAspect) {
-                val k = viewAspect / texAspect
-                GLES30.glUniform2f(uUvScale, k, 1f)
-                GLES30.glUniform2f(uUvOffset, (1f - k) * 0.5f, 0f)
-            } else {
-                val k = texAspect / viewAspect
-                GLES30.glUniform2f(uUvScale, 1f, k)
-                GLES30.glUniform2f(uUvOffset, 0f, (1f - k) * 0.5f)
-            }
+            val texAspect = tw.toFloat() / th.toFloat()
+            val k = if (texAspect > viewAspect) viewAspect / texAspect else texAspect / viewAspect
+            val z = zoom.coerceIn(1f, 12f)
+            val sx = if (texAspect > viewAspect) k / z else 1f / z
+            val sy = if (texAspect > viewAspect) 1f / z else k / z
+            GLES30.glUniform2f(uUvScale, sx, sy)
 
             GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vbo)
             GLES30.glEnableVertexAttribArray(0)
@@ -348,13 +364,15 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
         private const val VERTEX_SRC = """#version 300 es
 layout(location=0) in vec2 aPos;
 uniform mat4 uTexMatrix;
+uniform mat2 uRot;
 uniform vec2 uUvScale;
 uniform vec2 uUvOffset;
 out vec2 vUv;
 void main(){
     vec2 uv0 = aPos * 0.5 + 0.5;
     vec4 t = uTexMatrix * vec4(uv0, 0.0, 1.0);
-    vUv = t.xy * uUvScale + uUvOffset;
+    vec2 p = uRot * (t.xy - 0.5);
+    vUv = p * uUvScale + 0.5;
     gl_Position = vec4(aPos, 0.0, 1.0);
 }
 """
@@ -367,11 +385,14 @@ uniform sampler3D uLut;
 uniform float uExposure, uContrast, uSat, uTemp, uTint;
 uniform float uPeaking, uZebra, uZebraTh, uLutOn;
 uniform vec2 uTexel;
+uniform float uFlip;
 in vec2 vUv;
 out vec4 fragColor;
 float luma(vec3 c){ return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 void main(){
-    vec3 c = texture(uTex, vUv).rgb * uExposure;
+    vec2 uv = vUv;
+    if (uFlip > 0.5) uv.x = 1.0 - uv.x;
+    vec3 c = texture(uTex, uv).rgb * uExposure;
     c = (c - 0.5) * (1.0 + uContrast) + 0.5;
     float y = luma(c);
     c = mix(vec3(y), c, uSat);
@@ -381,10 +402,10 @@ void main(){
     c = clamp(c, 0.0, 1.0);
     if (uLutOn > 0.5) c = texture(uLut, c).rgb;
     if (uPeaking > 0.5) {
-        float gx = luma(texture(uTex, vUv + vec2(uTexel.x, 0.0)).rgb)
-                 - luma(texture(uTex, vUv - vec2(uTexel.x, 0.0)).rgb);
-        float gy = luma(texture(uTex, vUv + vec2(0.0, uTexel.y)).rgb)
-                 - luma(texture(uTex, vUv - vec2(0.0, uTexel.y)).rgb);
+        float gx = luma(texture(uTex, uv + vec2(uTexel.x, 0.0)).rgb)
+                 - luma(texture(uTex, uv - vec2(uTexel.x, 0.0)).rgb);
+        float gy = luma(texture(uTex, uv + vec2(0.0, uTexel.y)).rgb)
+                 - luma(texture(uTex, uv - vec2(0.0, uTexel.y)).rgb);
         float g = sqrt(gx * gx + gy * gy);
         if (g > 0.06) c = mix(c, vec3(1.0, 0.12, 0.12), clamp((g - 0.06) * 7.0, 0.0, 1.0));
     }
@@ -399,11 +420,14 @@ void main(){
         private const val VERTEX_SIMPLE = """#version 100
 attribute vec2 aPos;
 uniform mat4 uTexMatrix;
+uniform mat2 uRot;
+uniform vec2 uUvScale;
 varying vec2 vUv;
 void main(){
     vec2 uv0 = aPos * 0.5 + 0.5;
     vec4 t = uTexMatrix * vec4(uv0, 0.0, 1.0);
-    vUv = t.xy;
+    vec2 p = uRot * (t.xy - 0.5);
+    vUv = p * uUvScale + 0.5;
     gl_Position = vec4(aPos, 0.0, 1.0);
 }
 """
@@ -412,9 +436,12 @@ void main(){
 #extension GL_OES_EGL_image_external : require
 precision mediump float;
 uniform samplerExternalOES uTex;
+uniform float uFlip;
 varying vec2 vUv;
 void main(){
-    gl_FragColor = vec4(texture2D(uTex, vUv).rgb, 1.0);
+    vec2 uv = vUv;
+    if (uFlip > 0.5) uv.x = 1.0 - uv.x;
+    gl_FragColor = vec4(texture2D(uTex, uv).rgb, 1.0);
 }
 """
     }
