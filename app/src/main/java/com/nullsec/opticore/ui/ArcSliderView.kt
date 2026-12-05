@@ -32,24 +32,24 @@ class ArcSliderView(context: Context) : View(context) {
     private val arcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = dp(1.5f)
-        color = Color.argb(70, 255, 255, 255)
+        color = Look.p.stroke
     }
     private val activePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = dp(2f)
-        color = Color.parseColor("#00E5FF")
+        color = Look.p.accent
         strokeCap = Paint.Cap.ROUND
     }
     private val thumb = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
+        color = Look.p.text
     }
     private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(150, 255, 255, 255)
+        color = Look.p.textDim
         textSize = dp(10f)
         letterSpacing = 0.2f
     }
     private val valuePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
+        color = Look.p.text
         textSize = dp(20f)
         isFakeBoldText = false
     }

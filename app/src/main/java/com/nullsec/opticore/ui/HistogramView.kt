@@ -13,7 +13,7 @@ class HistogramView(context: Context) : View(context) {
     private var bins = IntArray(1024)
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(60, 255, 255, 255)
+        color = Look.p.stroke
         style = Paint.Style.FILL
     }
     private val lineR = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -32,7 +32,7 @@ class HistogramView(context: Context) : View(context) {
         style = Paint.Style.STROKE
     }
     private val baseline = Paint().apply {
-        color = Color.argb(40, 255, 255, 255)
+        color = Look.p.divider
         strokeWidth = dp(0.6f)
     }
 

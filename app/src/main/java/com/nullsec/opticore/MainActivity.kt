@@ -47,6 +47,7 @@ import com.nullsec.opticore.core.Storage
 import com.nullsec.opticore.gl.PreviewView
 import com.nullsec.opticore.ui.AboutView
 import com.nullsec.opticore.ui.ArcSliderView
+import com.nullsec.opticore.ui.Look
 import com.nullsec.opticore.ui.HistogramView
 import com.nullsec.opticore.ui.VideoPlayerView
 import com.nullsec.opticore.ui.OverlayView
@@ -183,6 +184,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         installCrashHandler()
+        loadLook()
         immersive()
         buildUi()
         reportLastCrash()
@@ -196,12 +198,37 @@ class MainActivity : Activity() {
 
     private fun immersive() {
         @Suppress("DEPRECATION")
+        window.statusBarColor = Color.TRANSPARENT
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = Color.TRANSPARENT
+        @Suppress("DEPRECATION")
         window.decorView.systemUiVisibility = (View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                 or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
                 or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
                 or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
                 or View.SYSTEM_UI_FLAG_FULLSCREEN
-                or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY)
+                or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                or if (Look.dark) 0 else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR)
+    }
+
+    private fun loadLook() {
+        Look.dark = getSharedPreferences("opticore", Context.MODE_PRIVATE)
+            .getBoolean("look_dark", true)
+    }
+
+    /** 换外观：落盘 + 重建界面。相机要重新 open，重新进来一次约 1 秒。 */
+    private fun setLook(dark: Boolean) {
+        if (Look.dark == dark) return
+        getSharedPreferences("opticore", Context.MODE_PRIVATE).edit()
+            .putBoolean("look_dark", dark).apply()
+        Look.dark = dark
+        recreate()
+    }
+
+    private fun lookChip(label: String, dark: Boolean): TextView {
+        val v = chip(label) { setLook(dark) }
+        paintToggle(v, Look.dark == dark)
+        return v
     }
 
     override fun onRequestPermissionsResult(
@@ -222,7 +249,7 @@ class MainActivity : Activity() {
     // ------------------------------------------------------------------ UI
 
     private fun buildUi() {
-        root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        root = FrameLayout(this).apply { setBackgroundColor(Look.p.bg) }
         preview = PreviewView(this)
         root.addView(preview, FrameLayout.LayoutParams(-1, -1))
 
@@ -259,10 +286,12 @@ class MainActivity : Activity() {
         topDock = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            // 深色下文字本来就压得住，不加底；浅色必须垫一层，白字才不糊在画面上
+            setBackgroundColor(if (Look.p.isDark) Color.TRANSPARENT else Look.p.dockA)
             setPadding(dp(18), dp(38), dp(14), 0)
         }
         status = TextView(this).apply {
-            setTextColor(Color.parseColor("#D8D8D8"))
+            setTextColor(Look.p.text)
             textSize = 10f
             letterSpacing = 0.16f
             typeface = Typeface.MONOSPACE
@@ -289,10 +318,10 @@ class MainActivity : Activity() {
         // 底部托盘：整块深色底，信息不再压在画面上
         deck = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#0B0B0B"))
+            setBackgroundColor(Look.p.surface)
         }
         deck.addView(
-            View(this).apply { setBackgroundColor(Color.parseColor("#1FFFFFFF")) },
+            View(this).apply { setBackgroundColor(Look.p.divider) },
             LinearLayout.LayoutParams(-1, dp(1))
         )
 
@@ -305,7 +334,7 @@ class MainActivity : Activity() {
         panelScroll = ScrollView(this).apply {
             visibility = View.GONE
             isFillViewport = false
-            setBackgroundColor(Color.parseColor("#0E0E0E"))
+            setBackgroundColor(Look.p.surfacePlus)
             addView(panel, ViewGroup.LayoutParams(-1, -2))
         }
         root.addView(panelScroll, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
@@ -316,8 +345,8 @@ class MainActivity : Activity() {
             visibility = View.GONE
             background = GradientDrawable().apply {
                 cornerRadius = dp(18).toFloat()
-                setColor(Color.argb(214, 10, 10, 10))
-                setStroke(dp(1), Color.argb(38, 255, 255, 255))
+                setColor(Look.p.arcBg)
+                setStroke(dp(1), Look.p.stroke)
             }
         }
         root.addView(
@@ -349,7 +378,7 @@ class MainActivity : Activity() {
         deck.addView(paramRow, LinearLayout.LayoutParams(-1, -2))
 
         timer = TextView(this).apply {
-            setTextColor(Color.parseColor("#FF5A5A"))
+            setTextColor(Look.p.danger)
             textSize = 14f
             letterSpacing = 0.18f
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
@@ -463,8 +492,8 @@ class MainActivity : Activity() {
             clipToOutline = true
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#242424"))
-                setStroke(dp(1), Color.parseColor("#33FFFFFF"))
+                setColor(Look.p.chipStrong)
+                setStroke(dp(1), Look.p.stroke)
             }
             setOnClickListener { openGallery() }
             setOnLongClickListener {
@@ -515,13 +544,13 @@ class MainActivity : Activity() {
     private fun chip(text: String, onClick: () -> Unit): TextView =
         TextView(this).apply {
             this.text = text
-            setTextColor(Color.parseColor("#EDEDED"))
+            setTextColor(Look.p.text)
             textSize = 10f
             letterSpacing = 0.14f
             typeface = Typeface.MONOSPACE
             gravity = Gravity.CENTER
             setPadding(dp(13), dp(7), dp(13), dp(7))
-            background = pill(Color.argb(46, 255, 255, 255), 0)
+            background = pill(Look.p.chip, 0)
             setOnClickListener { onClick() }
             layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(7) }
         }
@@ -540,10 +569,10 @@ class MainActivity : Activity() {
             val v = chips.getChildAt(i) as? TextView ?: continue
             val active = v.tag == p
             v.background = pill(
-                if (active) Color.argb(38, 0, 229, 255) else Color.argb(46, 255, 255, 255),
-                if (active) Color.parseColor("#00E5FF") else 0
+                if (active) Look.p.accentSoft else Look.p.chip,
+                if (active) Look.p.accent else 0
             )
-            v.setTextColor(if (active) Color.parseColor("#00E5FF") else Color.parseColor("#EDEDED"))
+            v.setTextColor(if (active) Look.p.accent else Look.p.text)
         }
     }
 
@@ -747,6 +776,13 @@ class MainActivity : Activity() {
         val headRow = row()
         headRow.addView(toggle("收起面板", false) { togglePanel() })
         panel.addView(headRow)
+
+        panel.addView(sectionTitle("外观"))
+        val lookRow = row()
+        lookRow.addView(lookChip("深色", true))
+        lookRow.addView(lookChip("浅色", false))
+        panel.addView(lookRow)
+
         panel.addView(sectionTitle("处理域"))
         val domainRow = row()
         domainRow.addView(toggle("RAW16", rawMode) { on -> toggleRaw(on) })
@@ -820,7 +856,7 @@ class MainActivity : Activity() {
         if (hdrOn) {
             val hdrHint = TextView(this).apply {
                 text = "逆光、窗边、灯下开启。帧数 ≥3 时按 −1.5 / 0 / +1.5 循环分组，同曝光帧互相压噪；拍摄瞬间手别动。"
-                setTextColor(0xFF8A9490.toInt())
+                setTextColor(Look.p.textSoft)
                 textSize = 10f
                 setPadding(dp(16), dp(2), 0, 0)
             }
@@ -934,7 +970,7 @@ class MainActivity : Activity() {
 
     private fun sectionTitle(t: String) = TextView(this).apply {
         text = t
-        setTextColor(Color.argb(110, 255, 255, 255))
+        setTextColor(Look.p.textSoft)
         textSize = 9f
         letterSpacing = 0.24f
         typeface = Typeface.MONOSPACE
@@ -959,10 +995,10 @@ class MainActivity : Activity() {
 
     private fun paintToggle(v: TextView, active: Boolean) {
         v.background = pill(
-            if (active) Color.argb(38, 0, 229, 255) else Color.argb(46, 255, 255, 255),
-            if (active) Color.parseColor("#00E5FF") else 0
+            if (active) Look.p.accentSoft else Look.p.chip,
+            if (active) Look.p.accent else 0
         )
-        v.setTextColor(if (active) Color.parseColor("#00E5FF") else Color.parseColor("#EDEDED"))
+        v.setTextColor(if (active) Look.p.accent else Look.p.text)
     }
 
     private fun applyPreset() {
@@ -1112,10 +1148,10 @@ class MainActivity : Activity() {
             val v = modeBar.getChildAt(i) as? TextView ?: continue
             val active = v.tag == mode
             v.background = pill(
-                if (active) Color.argb(52, 0, 229, 255) else Color.argb(30, 255, 255, 255),
-                if (active) Color.parseColor("#00E5FF") else 0
+                if (active) Look.p.accentLine else Look.p.chip,
+                if (active) Look.p.accent else 0
             )
-            v.setTextColor(if (active) Color.parseColor("#00E5FF") else Color.parseColor("#B0B0B0"))
+            v.setTextColor(if (active) Look.p.accent else Look.p.textDim)
         }
     }
 
@@ -1199,10 +1235,10 @@ class MainActivity : Activity() {
             val z = v.tag as? Float ?: continue
             val on = abs(z - zoom) < 0.05f
             v.background = pill(
-                if (on) Color.argb(52, 0, 229, 255) else Color.argb(24, 255, 255, 255),
-                if (on) Color.parseColor("#00E5FF") else 0
+                if (on) Look.p.accentLine else Look.p.chip,
+                if (on) Look.p.accent else 0
             )
-            v.setTextColor(if (on) Color.parseColor("#00E5FF") else Color.parseColor("#C8C8C8"))
+            v.setTextColor(if (on) Look.p.accent else Look.p.textDim)
         }
     }
 
@@ -1280,7 +1316,7 @@ class MainActivity : Activity() {
         timerSec = when (timerSec) { 0 -> 3; 3 -> 10; else -> 0 }
         timerChip.text = "⏱ " + if (timerSec == 0) "0s" else "${timerSec}s"
         timerChip.setTextColor(
-            if (timerSec == 0) Color.parseColor("#B0B0B0") else Color.parseColor("#00E5FF")
+            if (timerSec == 0) Look.p.textDim else Look.p.accent
         )
     }
 
@@ -1611,14 +1647,14 @@ class MainActivity : Activity() {
         private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = dp(1.2f)
-            color = Color.argb(110, 255, 255, 255)
+            color = Look.p.stroke
         }
         private val bolt = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
-            color = Color.WHITE
+            color = Look.p.text
         }
         private val tag = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
+            color = Look.p.text
             textSize = dp(8f)
             typeface = Typeface.MONOSPACE
         }
@@ -1645,15 +1681,15 @@ class MainActivity : Activity() {
                 0 -> {
                     bolt.style = Paint.Style.STROKE
                     bolt.strokeWidth = dp(1.2f)
-                    bolt.color = Color.argb(120, 255, 255, 255)
+                    bolt.color = Look.p.textDim
                 }
                 3 -> {
                     bolt.style = Paint.Style.FILL
-                    bolt.color = Color.parseColor("#00E5FF")
+                    bolt.color = Look.p.accent
                 }
                 else -> {
                     bolt.style = Paint.Style.FILL
-                    bolt.color = Color.WHITE
+                    bolt.color = Look.p.text
                 }
             }
             canvas.drawPath(path, bolt)
@@ -1667,7 +1703,7 @@ class MainActivity : Activity() {
         private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = dp(1.4f)
-            color = Color.parseColor("#F0F0F0")
+            color = Look.p.text
             strokeCap = Paint.Cap.ROUND
         }
 
@@ -1710,7 +1746,7 @@ class MainActivity : Activity() {
         private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = dp(1.3f)
-            color = Color.parseColor("#DCDCDC")
+            color = Look.p.textDim
             strokeCap = Paint.Cap.ROUND
         }
 
@@ -1742,9 +1778,12 @@ class MainActivity : Activity() {
         private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = dp(1.6f)
-            color = Color.argb(120, 255, 255, 255)
+            color = if (Look.p.isDark) 0x78FFFFFF else 0x661B1F22
         }
-        private val inner = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+        private val inner = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            // 浅色托盘是白的，快门必须是深色实体，否则整颗按钮溶进背景
+            color = if (Look.p.isDark) 0xFFFFFFFF.toInt() else 0xFF1B1F22.toInt()
+        }
         private var pressed = false
 
         override fun onDraw(canvas: Canvas) {

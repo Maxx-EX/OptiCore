@@ -18,7 +18,7 @@ class AboutView(
 ) : FrameLayout(context) {
 
     init {
-        setBackgroundColor(Color.argb(238, 0, 0, 0))
+        setBackgroundColor(if (Look.p.isDark) 0xEE000000.toInt() else 0xF4F2F3F5.toInt())
         val col = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL
@@ -56,7 +56,7 @@ class AboutView(
 
     private fun title(t: String) = TextView(context).apply {
         text = t
-        setTextColor(Color.WHITE)
+        setTextColor(Look.p.text)
         textSize = 26f
         letterSpacing = 0.42f
         typeface = Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL)
@@ -64,7 +64,7 @@ class AboutView(
 
     private fun sub(t: String) = TextView(context).apply {
         text = t
-        setTextColor(Color.parseColor("#00E5FF"))
+        setTextColor(Look.p.accent)
         textSize = 10f
         letterSpacing = 0.2f
         setPadding(0, dp(6), 0, 0)
@@ -76,14 +76,14 @@ class AboutView(
         setPadding(0, dp(9), 0, dp(9))
         addView(TextView(context).apply {
             text = k
-            setTextColor(Color.argb(120, 255, 255, 255))
+            setTextColor(Look.p.textSoft)
             textSize = 10f
             width = dp(72)
             typeface = Typeface.MONOSPACE
         })
         addView(TextView(context).apply {
             text = v
-            setTextColor(Color.argb(225, 255, 255, 255))
+            setTextColor(Look.p.textDim)
             textSize = 11f
             typeface = Typeface.MONOSPACE
         })
