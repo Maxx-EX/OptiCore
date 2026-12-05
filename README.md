@@ -16,6 +16,12 @@ Android 专业相机。Kotlin 管界面与会话，C++ 管像素，OpenGL ES 3.1
 
 未接入：HEIF 容器与 10-bit 输出。原因是硬件编码现实——绝大多数 SoC 只有 HEVC Main10 解码，没有 Main10 编码，软编 12MP 要 2–5 秒，体验上不成立。这一步等有明确需求再补 ISOBMFF 写入器。
 
+## 三种拍摄模式
+
+- **标准** — 全自动曝光与对焦，只留取景、预设滤镜、快门。滑杆与参数芯片隐藏，避免误触。
+- **专业** — 展开 EV / ISO / 快门 / WB / 对焦五条手动轴。手动曝光走 `CONTROL_MODE_OFF`，此时 AE 与 AWB 必须同时置 OFF，否则 camera3 会抛 `IllegalArgumentException`。
+- **录像** — 1080p30 H.264，MediaRecorder 直连摄像机 Surface，预览不经过 GL 调色；停止后写入 `Movies/OptiCore`。录音权限可选，拒绝则录无声视频。
+
 ## 三条采集路径
 
 运行时探测 `CameraCharacteristics` 后自动选择：
@@ -50,6 +56,8 @@ echo "sdk.dir=/path/to/android-sdk" > local.properties
 - DNG 的 `ColorMatrix1` 由 `COLOR_CORRECTION_TRANSFORM` 经 sRGB→XYZ 复合后反推，与原厂固件写入的矩阵存在偏差，极端色域下可见色偏。
 - LSC / DPC 表未从 `/vendor/etc/camera/` 提取，RAW 在第三方软件中的边角亮度与坏点校正弱于原厂。
 - 峰值对焦与斑马纹在片元着色器里做，基于外部纹理采样，边缘精度受预览分辨率限制。
+- 录像不叠滤镜：MediaRecorder 拿的是摄像机原始 Surface，绕过了 GL 管线。要带滤镜需要改成 `MediaCodec` + 双 Surface 的 EGL 共享上下文，工作量另算。
+- 崩溃日志写在外部私有目录 `last_crash.txt`，下次启动会在左上角提示，长按可查看栈。
 
 ## 许可
 

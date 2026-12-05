@@ -1,6 +1,8 @@
 package com.nullsec.opticore.camera
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.ImageFormat
 import android.hardware.camera2.CameraCaptureSession
@@ -14,22 +16,30 @@ import android.hardware.camera2.params.MeteringRectangle
 import android.hardware.camera2.params.RggbChannelVector
 import android.media.Image
 import android.media.ImageReader
+import android.media.MediaRecorder
 import android.os.Handler
 import android.os.HandlerThread
-import android.util.Range
+import android.util.Rational
 import android.util.Size
 import android.view.Surface
 import com.nullsec.opticore.core.Caps
 import com.nullsec.opticore.core.Capabilities
 import com.nullsec.opticore.core.Native
+import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlin.math.pow
 
 /**
- * Camera2 会话管理。三条路径共用一套会话：
- * 预览走 GL，静态帧走 YUV 或 RAW16（取决于设备探测结果）。
+ * Camera2 会话管理。
+ *
+ * 三条路径共用一套会话：预览走 GL，静态帧走 YUV_420_888 或 RAW16，
+ * 录像走 MediaRecorder 的 Surface。
+ *
+ * 关键点：Image 在监听里立刻拷贝并 close，原生层拿到的是自有缓冲；
+ * 所有 CaptureRequest 走 [safeBuild]，设备拒绝某个键时只丢这个键，不抛到 UI 线程。
  */
 class CameraController(private val ctx: Context) {
 
@@ -37,6 +47,14 @@ class CameraController(private val ctx: Context) {
         fun onCapabilities(caps: Caps)
         fun onError(msg: String)
     }
+
+    /** 已从 Image 拷出的帧；Image 在构造完成后就已 close。 */
+    class Frame(
+        val w: Int, val h: Int,
+        val y: ByteBuffer, val u: ByteBuffer, val v: ByteBuffer,
+        val yStride: Int, val uStride: Int, val uPixel: Int,
+        val raw: ByteBuffer?, val rawStride: Int
+    )
 
     var callback: Callback? = null
     var caps: Caps? = null
@@ -49,7 +67,7 @@ class CameraController(private val ctx: Context) {
     private var previewSurface: Surface? = null
     private var handlerThread: HandlerThread? = null
     private var handler: Handler? = null
-    private val io = Executors.newSingleThreadExecutor()
+    private val io: ExecutorService = Executors.newSingleThreadExecutor()
 
     var cameraId: String = "0"
     var stillSize: Size = Size(0, 0)
@@ -70,6 +88,12 @@ class CameraController(private val ctx: Context) {
     private var lastIso = 400
     private var lastExposure = 8_000_000L
 
+    // 录像
+    private var recorder: MediaRecorder? = null
+    var recording = false
+        private set
+    private var recordFile: File? = null
+
     fun start() {
         handlerThread = HandlerThread("oc-camera").also { it.start() }
         handler = Handler(handlerThread!!.looper)
@@ -77,6 +101,10 @@ class CameraController(private val ctx: Context) {
 
     /** 关闭硬件句柄，但保留消息线程，便于切换到另一颗摄像头。 */
     fun stop() {
+        runCatching { if (recording) recorder?.stop() }
+        recording = false
+        runCatching { recorder?.release() }
+        recorder = null
         runCatching { session?.close() }
         runCatching { device?.close() }
         runCatching { reader?.close() }
@@ -113,13 +141,14 @@ class CameraController(private val ctx: Context) {
 
     private fun open(preview: Surface) {
         if (device != null) return
-        val c = Capabilities.probe(ctx, cameraId)
+        val c = runCatching { Capabilities.probe(ctx, cameraId) }.getOrNull()
+        if (c == null) { callback?.onError("读取相机特性失败"); return }
         caps = c
+        if (useRaw && !c.hasRaw) useRaw = false
         if (stillSize.width == 0) {
             stillSize = if (useRaw) (c.rawSizes.firstOrNull() ?: c.yuvSizes.first())
             else c.yuvSizes.first()
         }
-        if (useRaw && !c.hasRaw) useRaw = false
         callback?.onCapabilities(c)
         try {
             mgr.openCamera(cameraId, object : CameraDevice.StateCallback() {
@@ -147,108 +176,177 @@ class CameraController(private val ctx: Context) {
         runCatching { session?.close() }
         session = null
         runCatching { reader?.close() }
-        val format = if (useRaw) ImageFormat.RAW_SENSOR else ImageFormat.YUV_420_888
-        reader = ImageReader.newInstance(stillSize.width, stillSize.height, format, 6)
-        val surfaces = listOf(preview, reader!!.surface)
-        @Suppress("DEPRECATION")
-        device?.createCaptureSession(surfaces, object : CameraCaptureSession.StateCallback() {
-            override fun onConfigured(s: CameraCaptureSession) {
-                session = s
-                runCatching { s.setRepeatingRequest(buildPreviewRequest(), null, handler) }
-            }
+        reader = null
 
-            override fun onConfigureFailed(s: CameraCaptureSession) {
-                callback?.onError("会话配置失败：${stillSize.width}x${stillSize.height} 不被支持")
+        val format = if (useRaw) ImageFormat.RAW_SENSOR else ImageFormat.YUV_420_888
+        val r = runCatching { ImageReader.newInstance(stillSize.width, stillSize.height, format, 6) }
+            .getOrElse {
+                // 部分机型全尺寸下不给 6 张缓冲，退到 2 张仍可单帧
+                runCatching { ImageReader.newInstance(stillSize.width, stillSize.height, format, 2) }
+                    .getOrNull()
             }
-        }, handler)
+        if (r == null) {
+            callback?.onError("无法创建静态帧缓冲 ${stillSize.width}×${stillSize.height}")
+            return
+        }
+        reader = r
+        val surfaces = listOf(preview, r.surface)
+        @Suppress("DEPRECATION")
+        runCatching {
+            device?.createCaptureSession(surfaces, object : CameraCaptureSession.StateCallback() {
+                override fun onConfigured(s: CameraCaptureSession) {
+                    session = s
+                    requestPreview()
+                }
+
+                override fun onConfigureFailed(s: CameraCaptureSession) {
+                    // 该尺寸这组 surface 不吃，退最小可用尺寸再试一次
+                    val fallback = caps?.yuvSizes?.lastOrNull()
+                    if (!useRaw && fallback != null && fallback != stillSize) {
+                        stillSize = fallback
+                        createSession(preview)
+                    } else {
+                        callback?.onError("会话配置失败：${stillSize.width}×${stillSize.height}")
+                    }
+                }
+            }, handler)
+        }.onFailure { callback?.onError("createCaptureSession: ${it.message}") }
+    }
+
+    private fun requestPreview() {
+        val s = session ?: return
+        val req = safeBuild(CameraDevice.TEMPLATE_PREVIEW, false) ?: return
+        runCatching { s.setRepeatingRequest(req, resultCb, handler) }
     }
 
     /** 分辨率或 RAW 开关变化后必须重建会话。 */
     fun reconfigure(size: Size, raw: Boolean) {
+        if (recording) return
         stillSize = size
         useRaw = raw
         previewSurface?.let { createSession(it) }
     }
 
-    private fun baseRequest(template: Int): CaptureRequest.Builder {
-        val d = device ?: error("device null")
-        val b = d.createCaptureRequest(template)
-        previewSurface?.let { b.addTarget(it) }
-        return b
+    // ------------------------------------------------------------ 请求构建
+
+    /**
+     * 构建请求：逐键 set 各自 try，任何一个被设备拒绝就跳过，整体 build 再兜一次。
+     * 宁可少一个参数，也不让异常冒到 UI 线程。
+     */
+    private fun safeBuild(template: Int, still: Boolean): CaptureRequest? {
+        val d = device ?: return null
+        val built = runCatching {
+            val b = d.createCaptureRequest(template)
+            previewSurface?.let { b.addTarget(it) }
+            if (still) reader?.let { b.addTarget(it.surface) }
+            applyCommon(b)
+            b.build()
+        }
+        if (built.isSuccess) return built.getOrNull()
+
+        // 退了：模板默认值 + 目标面，保证预览/拍摄不断流
+        val plain = runCatching {
+            val b = d.createCaptureRequest(template)
+            previewSurface?.let { b.addTarget(it) }
+            if (still) reader?.let { b.addTarget(it.surface) }
+            b.build()
+        }
+        callback?.onError("部分参数被设备拒绝，已回退默认")
+        return plain.getOrNull()
     }
 
     private fun applyCommon(b: CaptureRequest.Builder) {
         val c = caps ?: return
-        if (manual && c.supportsManualSensor) {
-            b.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_OFF)
-            b.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
-            b.set(CaptureRequest.SENSOR_SENSITIVITY, iso)
-            b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, exposureNs)
-            if (manualWb) {
-                b.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_OFF)
-                b.set(CaptureRequest.COLOR_CORRECTION_MODE, CaptureRequest.CONTROL_MODE_OFF)
-                b.set(CaptureRequest.COLOR_CORRECTION_GAINS, kelvinGains(wbKelvin))
-            }
-        } else {
-            b.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-            b.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
-            b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, ev)
-        }
-        if (afLocked && c.focusMax > 0f) {
-            b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
-            b.set(CaptureRequest.LENS_FOCUS_DISTANCE, focusDiag * c.focusMax)
-        } else {
-            b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
-        }
-    }
 
-    private fun buildPreviewRequest(): CaptureRequest {
-        val b = baseRequest(CameraDevice.TEMPLATE_PREVIEW)
-        applyCommon(b)
-        return b.build()
+        fun put(key: CaptureRequest.Key<Int>, v: Int) { runCatching { b.set(key, v) } }
+        fun putLong(key: CaptureRequest.Key<Long>, v: Long) { runCatching { b.set(key, v) } }
+        fun putF(key: CaptureRequest.Key<Float>, v: Float) { runCatching { b.set(key, v) } }
+
+        if (manual && c.supportsManualSensor) {
+            // CONTROL_MODE=OFF 时 AE / AWB 必须 OFF，否则 camera3 直接抛
+            // IllegalArgumentException —— 这就是专业模式调参闪退的根因。
+            put(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_OFF)
+            put(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
+            put(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_OFF)
+            put(CaptureRequest.SENSOR_SENSITIVITY, iso.coerceIn(c.isoMin, c.isoMax))
+            putLong(
+                CaptureRequest.SENSOR_EXPOSURE_TIME,
+                exposureNs.coerceIn(c.shutterMinNs, c.shutterMaxNs)
+            )
+            // 手动白平衡：TRANSFORM_MATRIX 要求 GAINS 与 TRANSFORM 同时在场
+            val gv = if (manualWb) kelvinGains(wbKelvin) else gainVector(resultGains ?: floatArrayOf(1f, 1f, 1f))
+            runCatching {
+                b.set(CaptureRequest.COLOR_CORRECTION_MODE, CaptureRequest.COLOR_CORRECTION_MODE_TRANSFORM_MATRIX)
+                b.set(CaptureRequest.COLOR_CORRECTION_GAINS, gv)
+                b.set(CaptureRequest.COLOR_CORRECTION_TRANSFORM, colorTransform(currentCcm()))
+            }
+            put(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
+            putF(
+                CaptureRequest.LENS_FOCUS_DISTANCE,
+                if (afLocked && c.focusMax > 0f) focusDiag * c.focusMax else 0f
+            )
+        } else {
+            put(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+            put(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+            put(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO)
+            put(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, ev.coerceIn(c.evMin, c.evMax))
+            if (afLocked && c.focusMax > 0f) {
+                put(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
+                putF(CaptureRequest.LENS_FOCUS_DISTANCE, focusDiag * c.focusMax)
+            } else {
+                put(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+            }
+        }
     }
 
     fun updateRepeating() {
-        val s = session ?: return
-        runCatching { s.setRepeatingRequest(buildPreviewRequest(), resultCb, handler) }
+        if (recording) return
+        requestPreview()
     }
 
     private val resultCb = object : CameraCaptureSession.CaptureCallback() {
         override fun onCaptureCompleted(
             s: CameraCaptureSession, r: CaptureRequest, result: TotalCaptureResult
         ) {
-            result.get(CaptureResult.COLOR_CORRECTION_TRANSFORM)?.let { t ->
-                val m = FloatArray(9)
-                for (i in 0..8) m[i] = t.getElement(i, 0).toFloat()
-                resultCcm = m
+            runCatching {
+                result.get(CaptureResult.COLOR_CORRECTION_TRANSFORM)?.let { t ->
+                    val m = FloatArray(9)
+                    for (i in 0..8) m[i] = t.getElement(i, 0).toFloat()
+                    resultCcm = m
+                }
+                result.get(CaptureResult.COLOR_CORRECTION_GAINS)?.let { g ->
+                    resultGains = floatArrayOf(g.red, g.greenEven, g.blue)
+                }
+                result.get(CaptureResult.SENSOR_SENSITIVITY)?.let { lastIso = it }
+                result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { lastExposure = it }
             }
-            result.get(CaptureResult.COLOR_CORRECTION_GAINS)?.let { g ->
-                resultGains = floatArrayOf(g.red, g.greenEven, g.blue)
-            }
-            result.get(CaptureResult.SENSOR_SENSITIVITY)?.let { lastIso = it }
-            result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { lastExposure = it }
         }
     }
 
-    /** 点按对焦：把屏幕坐标换算成 sensor 上的测光矩形。 */
+    /** 点按对焦/测光。 */
     fun tapFocus(nx: Float, ny: Float) {
         val c = caps ?: return
         val s = session ?: return
+        if (recording) return
         val w = c.sensorW
         val h = c.sensorH
+        if (w <= 0 || h <= 0) return
         val box = (w * 0.12f).toInt().coerceAtLeast(40)
-        val cx = (nx * w).toInt().coerceIn(box, w - box)
-        val cy = (ny * h).toInt().coerceIn(box, h - box)
+        val cx = (nx * w).toInt().coerceIn(box, (w - box).coerceAtLeast(box))
+        val cy = (ny * h).toInt().coerceIn(box, (h - box).coerceAtLeast(box))
         val rect = android.graphics.Rect(cx - box, cy - box, cx + box, cy + box)
-        val mr = MeteringRectangle(rect, MeteringRectangle.METERING_WEIGHT_MAX)
         runCatching {
-            val b = baseRequest(CameraDevice.TEMPLATE_PREVIEW)
+            val d = device ?: return
+            val mr = MeteringRectangle(rect, MeteringRectangle.METERING_WEIGHT_MAX)
+            val b = d.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+            previewSurface?.let { b.addTarget(it) }
             applyCommon(b)
-            b.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(mr))
-            b.set(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(mr))
-            b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO)
-            b.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
+            runCatching { b.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(mr)) }
+            runCatching { b.set(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(mr)) }
+            runCatching { b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO) }
+            runCatching { b.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START) }
             s.capture(b.build(), resultCb, handler)
+            handler?.postDelayed({ requestPreview() }, 900)
         }
     }
 
@@ -261,125 +359,75 @@ class CameraController(private val ctx: Context) {
         updateRepeating()
     }
 
-    /** 快门：单帧，走当前路径。结果回调在 IO 线程。 */
-    fun capture(onImage: (Image, Boolean) -> Unit) {
-        val s = session ?: run { callback?.onError("会话未就绪"); return }
-        val r = reader ?: return
-        reader?.setOnImageAvailableListener(null, null)
-        r.setOnImageAvailableListener({ ir ->
-            val img = runCatching { ir.acquireNextImage() }.getOrNull() ?: return@setOnImageAvailableListener
-            try {
-                onImage(img, useRaw)
-            } finally {
-                img.close()
+    // ------------------------------------------------------------ 静态帧
+
+    /** 把 Image 像素拷进自有缓冲，随后调用方 close 也不影响后续处理。 */
+    private fun copyFrame(img: Image): Frame? = runCatching {
+        val w = img.width
+        val h = img.height
+        if (useRaw) {
+            val p = img.planes[0]
+            val rowStride = p.rowStride
+            val dst = ByteBuffer.allocateDirect(rowStride * h).order(ByteOrder.nativeOrder())
+            val src = p.buffer
+            var row = 0
+            while (row < h) {
+                val off = row * rowStride
+                if (off >= src.limit()) break
+                src.position(off)
+                val n = minOf(rowStride, src.limit() - off)
+                val tmp = ByteArray(n)
+                src.get(tmp, 0, n)
+                dst.put(tmp, 0, n)
+                row++
             }
-        }, handler)
-
-        val b = baseRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
-        applyCommon(b)
-        b.addTarget(r.surface)
-        runCatching {
-            s.capture(b.build(), resultCb, handler)
-            s.setRepeatingRequest(buildPreviewRequest(), resultCb, handler)
-        }.onFailure { callback?.onError("capture: ${it.message}") }
-    }
-
-    /** 多帧连拍：用于静态降噪堆栈。 */
-    fun captureBurst(count: Int, onFrame: (Image, Int) -> Unit, onDone: () -> Unit) {
-        val r = reader ?: return
-        var left = count
-        r.setOnImageAvailableListener({ ir ->
-            val img = runCatching { ir.acquireNextImage() }.getOrNull() ?: return@setOnImageAvailableListener
-            try {
-                onFrame(img, count - left)
-            } finally {
-                img.close()
-            }
-            left--
-            if (left <= 0) {
-                ir.setOnImageAvailableListener(null, null)
-                onDone()
-            }
-        }, handler)
-        for (i in 0 until count) {
-            val b = baseRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
-            applyCommon(b)
-            b.addTarget(r.surface)
-            runCatching { session?.capture(b.build(), resultCb, handler) }
-        }
-    }
-
-    fun currentCcm(): FloatArray = resultCcm ?: caps?.ccm ?: Capabilities.identity()
-    fun currentGains(): FloatArray = resultGains ?: floatArrayOf(1f, 1f, 1f)
-
-    private fun kelvinGains(k: Int): RggbChannelVector {
-        // 粗略的黑体近似，够手动白平衡预览用。
-        val t = (k.coerceIn(2000, 9000)) / 100f
-        var r: Float
-        var b: Float
-        if (t <= 66) {
-            r = 255f
-            b = 138.5177f * ln(t - 10f) - 305.0447f
+            dst.position(0)
+            Frame(w, h, dst, dst, dst, rowStride, rowStride, 1, dst, rowStride)
         } else {
-            r = (329.6987f * (t - 60.0).pow(-0.1332047592)).toFloat()
-            b = 255f
+            val yp = img.planes[0]
+            val up = img.planes[1]
+            val vp = img.planes[2]
+            val cw = (w + 1) / 2
+            val ch = (h + 1) / 2
+            val y = ByteBuffer.allocateDirect(w * h).order(ByteOrder.nativeOrder())
+            val u = ByteBuffer.allocateDirect(cw * ch).order(ByteOrder.nativeOrder())
+            val v = ByteBuffer.allocateDirect(cw * ch).order(ByteOrder.nativeOrder())
+            pack(yp.buffer, yp.rowStride, yp.pixelStride, w, h, y)
+            pack(up.buffer, up.rowStride, up.pixelStride, cw, ch, u)
+            pack(vp.buffer, vp.rowStride, vp.pixelStride, cw, ch, v)
+            y.position(0); u.position(0); v.position(0)
+            Frame(w, h, y, u, v, w, cw, 1, null, 0)
         }
-        r = (r.coerceIn(0f, 255f)) / 255f
-        b = (b.coerceIn(0f, 255f)) / 255f
-        val g = 1f
-        return RggbChannelVector(r / g, g, g, b / g)
-    }
+    }.getOrNull()
 
-    private fun ln(x: Float): Float = kotlin.math.ln(x.coerceAtLeast(1f))
-
-    /** 位图旋转（sensor 方向）。 */
-    fun orient(bitmap: Bitmap, sensorOrientation: Int, deviceRotation: Int): Bitmap {
-        val deg = (sensorOrientation - deviceRotation + 360) % 360
-        if (deg == 0) return bitmap
-        val m = android.graphics.Matrix()
-        m.postRotate(deg.toFloat())
-        val out = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, m, false)
-        if (out !== bitmap) bitmap.recycle()
-        return out
-    }
-
-    fun directBuffer(size: Int): ByteBuffer =
-        ByteBuffer.allocateDirect(size).order(ByteOrder.nativeOrder())
-
-    fun processAndSave(
-        image: Image, isRaw: Boolean, ccm: FloatArray, gains: FloatArray,
-        evScale: Float, contrast: Float, saturation: Float, temp: Float, tint: Float,
-        sharpen: Float, lut: FloatArray?, wantDng: Boolean,
-        onDone: (String) -> Unit, onFail: (String) -> Unit
-    ) = io.execute {
-        try {
-            val w = image.width
-            val h = image.height
-            val out = directBuffer(w * h * 4)
-            val ok: Boolean
-            if (isRaw) {
-                val p = image.planes[0]
-                ok = Native.processRaw(
-                    p.buffer, w, h, p.rowStride, caps?.cfa ?: 0,
-                    (caps?.blackLevel ?: 64).toFloat(), (caps?.whiteLevel ?: 1023).toFloat(),
-                    out, gains, ccm, evScale, contrast, saturation, temp, tint, sharpen,
-                    lut, wantDng
-                )
-            } else {
-                val y = image.planes[0]
-                val u = image.planes[1]
-                val v = image.planes[2]
-                ok = Native.processYuv(
-                    y.buffer, u.buffer, v.buffer, w, h,
-                    y.rowStride, u.rowStride, u.pixelStride,
-                    out, gains, ccm, evScale, contrast, saturation, temp, tint, sharpen,
-                    lut, wantDng
-                )
+    private fun pack(src: ByteBuffer, rowStride: Int, pixelStride: Int, w: Int, h: Int, dst: ByteBuffer) {
+        val base = src.position()
+        if (pixelStride == 1) {
+            var row = 0
+            while (row < h) {
+                val off = base + row * rowStride
+                if (off + w > src.limit()) break
+                src.position(off)
+                val tmp = ByteArray(w)
+                src.get(tmp, 0, w)
+                dst.put(tmp, 0, w)
+                row++
             }
-            if (!ok) { onFail("管线处理失败"); return@execute }
-            saveRgba(out, w, h, wantDng, ccm, gains, onDone, onFail)
-        } catch (t: Throwable) {
-            onFail("处理异常：${t.message}")
+        } else {
+            val rowCap = minOf(rowStride, (src.limit() - base).coerceAtLeast(w * pixelStride))
+            val rowBuf = ByteArray(rowCap)
+            val out = ByteArray(w)
+            var row = 0
+            while (row < h) {
+                val off = base + row * rowStride
+                if (off >= src.limit()) break
+                src.position(off)
+                val n = minOf(rowBuf.size, src.limit() - off)
+                src.get(rowBuf, 0, n)
+                for (x in 0 until w) out[x] = rowBuf[x * pixelStride]
+                dst.put(out, 0, w)
+                row++
+            }
         }
     }
 
@@ -391,52 +439,252 @@ class CameraController(private val ctx: Context) {
         tint: Float, sharpen: Float, lut: FloatArray?, wantDng: Boolean,
         onDone: (String) -> Unit, onFail: (String) -> Unit
     ) {
+        if (recording) { onFail("录像中不能拍照"); return }
+        val r = reader ?: run { onFail("静态帧通路未就绪"); return }
+        val s = session ?: run { onFail("会话未就绪"); return }
+
         val ccm = currentCcm()
         val gains = currentGains()
         val pixels = stillSize.width.toLong() * stillSize.height
         val n = if (pixels > 8_000_000L) frames.coerceAtMost(3) else frames.coerceAtMost(5)
+
         if (n <= 1 || useRaw) {
-            capture { img, raw ->
-                processAndSave(
-                    img, raw, ccm, gains, evScale, contrast, saturation, temp, tint,
-                    sharpen, lut, wantDng, onDone, onFail
-                )
-            }
+            captureOne(r, s, ccm, gains, evScale, contrast, saturation, temp, tint, sharpen, lut, wantDng, onDone, onFail)
             return
         }
-        var w = 0
-        var h = 0
+
+        var accW = 0
+        var accH = 0
         var started = false
-        captureBurst(n, { img, _ ->
-            if (!started) {
-                w = img.width; h = img.height
-                Native.stackBegin(w, h)
-                started = true
-            }
-            val y = img.planes[0]
-            val u = img.planes[1]
-            val v = img.planes[2]
-            Native.stackAdd(
-                y.buffer, u.buffer, v.buffer, img.width, img.height,
-                y.rowStride, u.rowStride, u.pixelStride
-            )
-        }, {
-            io.execute {
-                try {
-                    if (!started) { onFail("未取到帧"); return@execute }
-                    val out = directBuffer(w * h * 4)
-                    val ok = Native.stackFinish(
-                        out, gains, ccm, evScale, contrast, saturation, temp, tint,
-                        sharpen, lut, wantDng
-                    )
-                    if (!ok) { onFail("堆栈失败"); return@execute }
-                    saveRgba(out, w, h, wantDng, ccm, gains, onDone, onFail)
-                } catch (t: Throwable) {
-                    onFail("堆栈异常：${t.message}")
+        var left = n
+        runCatching {
+            r.setOnImageAvailableListener({ ir ->
+                val img = runCatching { ir.acquireNextImage() }.getOrNull()
+                if (img != null) {
+                    val f = copyFrame(img)
+                    img.close()
+                    if (f != null) {
+                        if (!started) {
+                            accW = f.w; accH = f.h
+                            Native.stackBegin(f.w, f.h)
+                            started = true
+                        }
+                        Native.stackAdd(f.y, f.u, f.v, f.w, f.h, f.yStride, f.uStride, f.uPixel)
+                    }
                 }
-            }
-        })
+                left--
+                if (left <= 0) {
+                    ir.setOnImageAvailableListener(null, null)
+                    io.execute {
+                        try {
+                            if (!started) { onFail("未取到帧"); return@execute }
+                            val out = directBuffer(accW * accH * 4)
+                            val ok = Native.stackFinish(
+                                out, gains, ccm, evScale, contrast, saturation, temp, tint,
+                                sharpen, lut, wantDng
+                            )
+                            if (!ok) { onFail("堆栈失败"); return@execute }
+                            saveRgba(out, accW, accH, wantDng, ccm, gains, onDone, onFail)
+                        } catch (t: Throwable) {
+                            onFail("堆栈异常：${t.message}")
+                        }
+                    }
+                }
+            }, handler)
+        }.onFailure { onFail("连拍监听注册失败：${it.message}"); return }
+
+        repeat(n) {
+            val req = safeBuild(CameraDevice.TEMPLATE_STILL_CAPTURE, true) ?: return@repeat
+            runCatching { s.capture(req, resultCb, handler) }
+        }
+        requestPreview()
     }
+
+    private fun captureOne(
+        r: ImageReader, s: CameraCaptureSession,
+        ccm: FloatArray, gains: FloatArray, evScale: Float, contrast: Float, saturation: Float,
+        temp: Float, tint: Float, sharpen: Float, lut: FloatArray?, wantDng: Boolean,
+        onDone: (String) -> Unit, onFail: (String) -> Unit
+    ) {
+        val req = safeBuild(CameraDevice.TEMPLATE_STILL_CAPTURE, true)
+        if (req == null) { onFail("拍照请求构建失败"); return }
+
+        runCatching {
+            r.setOnImageAvailableListener({ ir ->
+                val img = runCatching { ir.acquireNextImage() }.getOrNull()
+                if (img == null) { onFail("未取到帧"); return@setOnImageAvailableListener }
+                val f = copyFrame(img)
+                img.close()
+                if (f == null) { onFail("帧拷贝失败"); return@setOnImageAvailableListener }
+                io.execute {
+                    try {
+                        val out = directBuffer(f.w * f.h * 4)
+                        val ok = if (f.raw != null) {
+                            Native.processRaw(
+                                f.raw, f.w, f.h, f.rawStride, caps?.cfa ?: 0,
+                                (caps?.blackLevel ?: 64).toFloat(), (caps?.whiteLevel ?: 1023).toFloat(),
+                                out, gains, ccm, evScale, contrast, saturation, temp, tint, sharpen,
+                                lut, wantDng
+                            )
+                        } else {
+                            Native.processYuv(
+                                f.y, f.u, f.v, f.w, f.h,
+                                f.yStride, f.uStride, f.uPixel,
+                                out, gains, ccm, evScale, contrast, saturation, temp, tint, sharpen,
+                                lut, wantDng
+                            )
+                        }
+                        if (!ok) { onFail("管线处理失败"); return@execute }
+                        saveRgba(out, f.w, f.h, wantDng, ccm, gains, onDone, onFail)
+                    } catch (t: Throwable) {
+                        onFail("处理异常：${t.message}")
+                    }
+                }
+            }, handler)
+            s.capture(req, resultCb, handler)
+        }.onFailure { onFail("capture: ${it.message}") }
+        requestPreview()
+    }
+
+    // ------------------------------------------------------------ 录像
+
+    private fun recordSize(): Size {
+        val sizes = runCatching {
+            val ch = mgr.getCameraCharacteristics(cameraId)
+            ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                ?.getOutputSizes(MediaRecorder::class.java)?.toList() ?: emptyList()
+        }.getOrDefault(emptyList())
+        if (sizes.isEmpty()) return Size(1280, 720)
+        sizes.firstOrNull { it.width == 1920 && it.height == 1080 }?.let { return it }
+        sizes.firstOrNull { it.width == 1280 && it.height == 720 }?.let { return it }
+        return sizes.minByOrNull { kotlin.math.abs(it.width * it.height - 1920 * 1080) } ?: Size(1280, 720)
+    }
+
+    fun startRecording(target: File): Boolean {
+        if (recording) return false
+        val p = previewSurface ?: run { callback?.onError("预览未就绪"); return false }
+        val c = caps ?: return false
+        val size = recordSize()
+        val hasAudio = ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+
+        val rec = MediaRecorder()
+        val prep = runCatching {
+            if (hasAudio) rec.setAudioSource(MediaRecorder.AudioSource.CAMCORDER)
+            rec.setVideoSource(MediaRecorder.VideoSource.SURFACE)
+            rec.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            rec.setOutputFile(target.absolutePath)
+            rec.setVideoEncodingBitRate(if (size.width >= 1920) 20_000_000 else 10_000_000)
+            rec.setVideoFrameRate(30)
+            rec.setVideoSize(size.width, size.height)
+            rec.setVideoEncoder(MediaRecorder.VideoEncoder.H264)
+            if (hasAudio) {
+                rec.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                rec.setAudioEncodingBitRate(128_000)
+                rec.setAudioSamplingRate(44_100)
+            }
+            rec.setOrientationHint(c.sensorOrientation)
+            rec.prepare()
+        }
+        if (prep.isFailure) {
+            runCatching { rec.release() }
+            callback?.onError("录像器初始化失败：${prep.exceptionOrNull()?.message}")
+            return false
+        }
+        recorder = rec
+        recordFile = target
+
+        // 录像会话：预览 + recorder surface，不挂静态帧 reader
+        runCatching { session?.close() }
+        session = null
+        @Suppress("DEPRECATION")
+        val create = runCatching {
+            device?.createCaptureSession(listOf(p, rec.surface), object : CameraCaptureSession.StateCallback() {
+                override fun onConfigured(s: CameraCaptureSession) {
+                    session = s
+                    val req = safeBuild(CameraDevice.TEMPLATE_RECORD, false)
+                    if (req == null) { abortRecord("录像请求构建失败"); return }
+                    runCatching { s.setRepeatingRequest(req, resultCb, handler) }
+                    val started = runCatching { rec.start() }
+                    if (started.isSuccess) {
+                        recording = true
+                    } else {
+                        abortRecord("录像启动失败：${started.exceptionOrNull()?.message}")
+                    }
+                }
+
+                override fun onConfigureFailed(s: CameraCaptureSession) {
+                    abortRecord("录像会话配置失败（${size.width}×${size.height}）")
+                }
+            }, handler)
+        }
+        if (create.isFailure) {
+            abortRecord("录像会话失败：${create.exceptionOrNull()?.message}")
+            return false
+        }
+        return true
+    }
+
+    private fun abortRecord(msg: String) {
+        callback?.onError(msg)
+        runCatching { recorder?.release() }
+        recorder = null
+        recording = false
+        recordFile = null
+        previewSurface?.let { createSession(it) }
+    }
+
+    fun stopRecording(): File? {
+        val rec = recorder ?: return null
+        val file = recordFile
+        runCatching { if (recording) rec.stop() }
+        runCatching { rec.reset() }
+        runCatching { rec.release() }
+        recorder = null
+        recording = false
+        recordFile = null
+        previewSurface?.let { createSession(it) }
+        return file?.takeIf { it.exists() && it.length() > 1024 }
+    }
+
+    // ------------------------------------------------------------ 输出
+
+    fun currentCcm(): FloatArray = resultCcm ?: caps?.ccm ?: Capabilities.identity()
+    fun currentGains(): FloatArray = resultGains ?: floatArrayOf(1f, 1f, 1f)
+
+    private fun gainVector(g: FloatArray): RggbChannelVector {
+        val r = g[0].coerceIn(0.2f, 8f)
+        val gg = g[1].coerceIn(0.2f, 8f)
+        val b = g[2].coerceIn(0.2f, 8f)
+        return RggbChannelVector(r, gg, gg, b)
+    }
+
+    private fun colorTransform(ccm: FloatArray): android.hardware.camera2.params.ColorSpaceTransform {
+        val arr = Array(9) { i ->
+            val n = kotlin.math.round(ccm[i] * 512f).toInt()
+            Rational(if (i == 0 || i == 4 || i == 8) n.coerceAtLeast(1) else n, 512)
+        }
+        return android.hardware.camera2.params.ColorSpaceTransform(arr)
+    }
+
+    private fun kelvinGains(k: Int): RggbChannelVector {
+        val t = (k.coerceIn(2000, 9000)) / 100f
+        var r: Float
+        var b: Float
+        if (t <= 66) {
+            r = 255f
+            b = 138.5177f * kotlin.math.ln((t - 10f).coerceAtLeast(1f)) - 305.0447f
+        } else {
+            r = (329.6987f * (t - 60.0).pow(-0.1332047592)).toFloat()
+            b = 255f
+        }
+        r = r.coerceIn(0f, 255f) / 255f
+        b = b.coerceIn(0f, 255f) / 255f
+        return RggbChannelVector(r.coerceIn(0.2f, 8f), 1f, 1f, b.coerceIn(0.2f, 8f))
+    }
+
+    fun directBuffer(size: Int): ByteBuffer =
+        ByteBuffer.allocateDirect(size).order(ByteOrder.nativeOrder())
 
     private fun saveRgba(
         out: ByteBuffer, w: Int, h: Int, wantDng: Boolean,
@@ -447,7 +695,7 @@ class CameraController(private val ctx: Context) {
         var bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         bmp.copyPixelsFromBuffer(out)
 
-        // 竖直锁定下，把 sensor 方向补回正立（DNG 保留原始像素排布）
+        // 竖直锁定下把 sensor 方向补回正立（DNG 保留原始像素排布）
         val deg = caps?.sensorOrientation ?: 0
         if (deg != 0) {
             bmp = runCatching {
@@ -459,28 +707,33 @@ class CameraController(private val ctx: Context) {
         }
 
         val jpeg = com.nullsec.opticore.core.Storage.tempFile(ctx, "jpg")
-        jpeg.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 96, it) }
+        val wrote = runCatching {
+            jpeg.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 96, it) }
+        }.getOrDefault(false)
+        bmp.recycle()
+        if (!wrote) { onFail("JPEG 编码失败"); return }
+
         val okJpg = com.nullsec.opticore.core.Storage.publish(
             ctx, jpeg, "OC_${com.nullsec.opticore.core.Storage.stamp()}.jpg", "image/jpeg"
         )
         jpeg.delete()
 
         if (wantDng) {
-            val dng = com.nullsec.opticore.core.Storage.tempFile(ctx, "dng")
-            val camToXyz = Capabilities.toCameraToXyz(ccm)
-            val asn = floatArrayOf(
-                1f / gains[0].coerceAtLeast(1e-4f),
-                1f / gains[1].coerceAtLeast(1e-4f),
-                1f / gains[2].coerceAtLeast(1e-4f)
-            )
-            Native.writeDng(dng.absolutePath, camToXyz, asn)
-            com.nullsec.opticore.core.Storage.publish(
-                ctx, dng, "OC_${com.nullsec.opticore.core.Storage.stamp()}.dng", "image/x-adobe-dng"
-            )
-            dng.delete()
+            runCatching {
+                val dng = com.nullsec.opticore.core.Storage.tempFile(ctx, "dng")
+                val camToXyz = Capabilities.toCameraToXyz(ccm)
+                val asn = floatArrayOf(
+                    1f / gains[0].coerceAtLeast(1e-4f),
+                    1f / gains[1].coerceAtLeast(1e-4f),
+                    1f / gains[2].coerceAtLeast(1e-4f)
+                )
+                Native.writeDng(dng.absolutePath, camToXyz, asn)
+                com.nullsec.opticore.core.Storage.publish(
+                    ctx, dng, "OC_${com.nullsec.opticore.core.Storage.stamp()}.dng", "image/x-adobe-dng"
+                )
+                dng.delete()
+            }
         }
-        bmp.recycle()
         onDone(if (okJpg) "已保存" else "写入相册失败")
     }
-
 }

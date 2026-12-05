@@ -2,6 +2,7 @@ package com.nullsec.opticore
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -35,6 +36,7 @@ import com.nullsec.opticore.core.Caps
 import com.nullsec.opticore.core.CubeLut
 import com.nullsec.opticore.core.Native
 import com.nullsec.opticore.core.Presets
+import com.nullsec.opticore.core.Storage
 import com.nullsec.opticore.gl.PreviewView
 import com.nullsec.opticore.ui.AboutView
 import com.nullsec.opticore.ui.ArcSliderView
@@ -63,6 +65,17 @@ class MainActivity : Activity() {
     private lateinit var about: AboutView
     private var chipsBar: LinearLayout? = null
     private var manualMode = false
+
+    private enum class Mode(val label: String) { STD("标准"), PRO("专业"), VID("录像") }
+    private var mode = Mode.STD
+    private lateinit var modeBar: LinearLayout
+    private lateinit var chipsRow: HorizontalScrollView
+    private lateinit var timer: TextView
+    private lateinit var shutterBtn: ShutterButton
+    private var arcOpen = false
+    private var recStartAt = 0L
+    private var crashFile: File? = null
+    private var crashLine: String? = null
 
     private var controller: CameraController? = null
     private var caps: Caps? = null
@@ -94,12 +107,15 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        installCrashHandler()
         immersive()
         buildUi()
+        reportLastCrash()
         if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             boot()
+            askAudio()
         } else {
-            requestPermissions(arrayOf(Manifest.permission.CAMERA), 7)
+            requestPermissions(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO), 7)
         }
     }
 
@@ -121,7 +137,15 @@ class MainActivity : Activity() {
         requestCode: Int, permissions: Array<out String>, grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != 7) return
         if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) boot() else finish()
+    }
+
+    /** 录音权限是可选的：不给就录无声视频。 */
+    private fun askAudio() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            runCatching { requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 8) }
+        }
     }
 
     // ------------------------------------------------------------------ UI
@@ -167,11 +191,25 @@ class MainActivity : Activity() {
         top.addView(hist, LinearLayout.LayoutParams(dp(104), dp(42)).apply { marginEnd = dp(4) })
         root.addView(top, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
 
+
         // 底部控制
         val bottom = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.BOTTOM
         }
+
+        // 模式切换：标准 / 专业 / 录像（贴底部，拇指区）
+        modeBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(dp(14), dp(2), dp(14), dp(8))
+        }
+        Mode.values().forEach { m ->
+            val v = chip(m.label) { setMode(m) }
+            v.tag = m
+            modeBar.addView(v)
+        }
+        bottom.addView(modeBar, LinearLayout.LayoutParams(-1, -2))
 
         arc = ArcSliderView(this)
         arc.visibility = View.GONE
@@ -179,7 +217,9 @@ class MainActivity : Activity() {
 
         val paramRow = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
+            visibility = View.GONE
         }
+        chipsRow = paramRow
         val chips = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(dp(14), dp(6), dp(14), dp(2))
@@ -193,6 +233,18 @@ class MainActivity : Activity() {
         paramRow.addView(chips)
         bottom.addView(paramRow, LinearLayout.LayoutParams(-1, -2))
 
+        timer = TextView(this).apply {
+            setTextColor(Color.parseColor("#FF5A5A"))
+            textSize = 11f
+            letterSpacing = 0.12f
+            typeface = Typeface.MONOSPACE
+            gravity = Gravity.CENTER
+            text = "00:00"
+            visibility = View.GONE
+            setPadding(0, 0, 0, dp(4))
+        }
+        bottom.addView(timer, LinearLayout.LayoutParams(-1, -2))
+
         val actionRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -201,8 +253,8 @@ class MainActivity : Activity() {
         presetChip = chip("NEUTRAL") { cyclePreset() }
         actionRow.addView(presetChip, LinearLayout.LayoutParams(0, -2, 1f).apply { gravity = Gravity.START })
 
-        val shutter = ShutterButton(this) { shoot() }
-        actionRow.addView(shutter, LinearLayout.LayoutParams(dp(76), dp(76)))
+        shutterBtn = ShutterButton(this) { onShutter() }
+        actionRow.addView(shutterBtn, LinearLayout.LayoutParams(dp(76), dp(76)))
 
         val camChip = chip("1×") { switchCamera() }
         actionRow.addView(camChip, LinearLayout.LayoutParams(0, -2, 1f).apply { gravity = Gravity.END })
@@ -260,6 +312,7 @@ class MainActivity : Activity() {
     private fun selectParam(p: P) {
         param = p
         markSelected(p)
+        arcOpen = true
         arc.visibility = View.VISIBLE
         arc.label = p.label
         arc.tickMarks = listOf(0f, 0.25f, 0.5f, 0.75f, 1f)
@@ -338,13 +391,61 @@ class MainActivity : Activity() {
         val c = caps ?: return
         val mp = (c.sensorW.toLong() * c.sensorH / 1_000_000.0)
         status.text = buildString {
+            if (mode == Mode.VID) {
+                append(c.lensLabel).append(" · VIDEO 1080p30")
+                if (controller?.recording == true) append(" · REC")
+                return@buildString
+            }
             append(c.lensLabel).append(" · ").append(if (rawMode) "RAW16" else "YUV")
-            append(" · ").append("sRGB")
+            append(" · sRGB")
             append('\n')
             append(String.format("%.1fMP · %d×%d", mp, c.sensorW, c.sensorH))
-            if (manualMode) append(" · M")
-            if (afLock) append(" · LOCK")
+            if (mode == Mode.PRO) {
+                if (manualMode) append(" · M")
+                if (afLock) append(" · LOCK")
+                if (frames > 1) append(" · ${frames}F")
+            }
+            crashLine?.let { append("\n⚠ ").append(it.take(60)) }
         }
+    }
+
+    // ------------------------------------------------------------- 崩溃留痕
+
+    private fun installCrashHandler() {
+        val prev = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { t, e ->
+            runCatching {
+                val dir = getExternalFilesDir(null) ?: filesDir
+                File(dir, "last_crash.txt").writeText(
+                    "${System.currentTimeMillis()}\n" + android.util.Log.getStackTraceString(e)
+                )
+            }
+            if (prev != null) prev.uncaughtException(t, e)
+            else android.os.Process.killProcess(android.os.Process.myPid())
+        }
+    }
+
+    private fun reportLastCrash() {
+        val dir = getExternalFilesDir(null) ?: filesDir
+        val f = File(dir, "last_crash.txt")
+        if (!f.exists()) return
+        crashFile = f
+        val txt = runCatching { f.readText() }.getOrNull() ?: return
+        val line = txt.lineSequence().firstOrNull { it.contains("Exception") || it.contains("Error") }
+            ?: txt.lines().getOrNull(1) ?: "未知异常"
+        crashLine = line
+        if (caps != null) refreshStatus() else status.text = "OPTI CORE\n$line"
+        status.setOnLongClickListener {
+            AlertDialog.Builder(this)
+                .setTitle("上次崩溃")
+                .setMessage(txt.take(4000))
+                .setPositiveButton("知道了") { _, _ ->
+                    f.delete(); crashFile = null; crashLine = null; refreshStatus()
+                }
+                .show()
+            true
+        }
+        ui.postDelayed({ toast("上次启动崩溃过，长按左上角可看日志") }, 1200)
     }
 
     private var afLock = false
@@ -520,6 +621,82 @@ class MainActivity : Activity() {
         toast("切换至 " + cameraIds[cameraIndex])
     }
 
+    // ------------------------------------------------------------- 模式
+
+    private fun setMode(m: Mode) {
+        if (controller?.recording == true) { toast("请先停止录像"); return }
+        mode = m
+        styleModeBar()
+        chipsRow.visibility = if (m == Mode.PRO) View.VISIBLE else View.GONE
+        hist.visibility = if (m == Mode.PRO) View.VISIBLE else View.GONE
+        timer.visibility = if (m == Mode.VID) View.VISIBLE else View.GONE
+        arc.visibility = if (m == Mode.PRO && arcOpen) View.VISIBLE else View.GONE
+        shutterBtn.video = (m == Mode.VID)
+        shutterBtn.invalidate()
+        if (m != Mode.PRO) {
+            manualMode = false
+            afLock = false
+            overlay.locked = false
+            controller?.let { it.manual = false; it.afLocked = false }
+            pushToController()
+        }
+        refreshStatus()
+    }
+
+    private fun styleModeBar() {
+        for (i in 0 until modeBar.childCount) {
+            val v = modeBar.getChildAt(i) as? TextView ?: continue
+            val active = v.tag == mode
+            v.background = pill(
+                if (active) Color.argb(52, 0, 229, 255) else Color.argb(30, 255, 255, 255),
+                if (active) Color.parseColor("#00E5FF") else 0
+            )
+            v.setTextColor(if (active) Color.parseColor("#00E5FF") else Color.parseColor("#B0B0B0"))
+        }
+    }
+
+    private fun onShutter() {
+        if (mode == Mode.VID) toggleVideo() else shoot()
+    }
+
+    private val recTick = object : Runnable {
+        override fun run() {
+            if (controller?.recording != true) return
+            val s = (System.currentTimeMillis() - recStartAt) / 1000
+            timer.text = String.format("● %02d:%02d", s / 60, s % 60)
+            ui.postDelayed(this, 500)
+        }
+    }
+
+    private fun toggleVideo() {
+        val c = controller ?: return
+        if (c.recording) {
+            ui.removeCallbacks(recTick)
+            val f = c.stopRecording()
+            shutterBtn.recording = false
+            shutterBtn.invalidate()
+            timer.text = "00:00"
+            if (f == null) { toast("录像未写入"); return }
+            val ok = Storage.publishVideo(this, f, "OC_${Storage.stamp()}.mp4")
+            f.delete()
+            toast(if (ok) "录像已保存" else "写入相册失败")
+            refreshStatus()
+            return
+        }
+        val target = Storage.tempFile(this, "mp4")
+        if (!c.startRecording(target)) {
+            target.delete()
+            toast("录像启动失败")
+            return
+        }
+        shutterBtn.recording = true
+        shutterBtn.invalidate()
+        recStartAt = System.currentTimeMillis()
+        timer.text = "● 00:00"
+        ui.post(recTick)
+        toast("录制中")
+    }
+
     private fun shoot() {
         val c = controller ?: return
         val evScale = 2.0.pow((ev * 0.12).toDouble()).toFloat()
@@ -641,6 +818,7 @@ class MainActivity : Activity() {
                 status.text = "OPTI CORE\nGL 取景器未就绪 · 兼容预览"
             }
         }, 2500)
+        setMode(Mode.STD)
         refreshStatus()
         ctl.updateRepeating()
     }
@@ -652,6 +830,14 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         overlay.onPause()
+        ui.removeCallbacks(recTick)
+        if (controller?.recording == true) {
+            val f = controller?.stopRecording()
+            shutterBtn.recording = false
+            shutterBtn.invalidate()
+            timer.text = "00:00"
+            f?.let { Storage.publishVideo(this, it, "OC_${Storage.stamp()}.mp4"); it.delete() }
+        }
         super.onPause()
     }
 
@@ -669,6 +855,8 @@ class MainActivity : Activity() {
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
 
     private class ShutterButton(ctx: Context, private val onTap: () -> Unit) : View(ctx) {
+        var video = false
+        var recording = false
         private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = dp(1.6f)
@@ -682,8 +870,19 @@ class MainActivity : Activity() {
             val cy = height / 2f
             val r = kotlin.math.min(cx, cy) - dp(3f)
             canvas.drawCircle(cx, cy, r, ring)
-            canvas.drawCircle(cx, cy, r - dp(7f), inner)
-            if (pressed) {
+            if (video) {
+                if (recording) {
+                    val half = (r - dp(9f)) * 0.42f
+                    canvas.drawRoundRect(
+                        cx - half, cy - half, cx + half, cy + half, dp(4f), dp(4f), inner
+                    )
+                } else {
+                    canvas.drawCircle(cx, cy, r - dp(6f), inner)
+                }
+            } else {
+                canvas.drawCircle(cx, cy, r - dp(7f), inner)
+            }
+            if (pressed && !video) {
                 canvas.drawCircle(cx, cy, r - dp(12f), ring)
             }
         }
