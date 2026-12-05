@@ -1,0 +1,2 @@
+-keep class com.nullsec.opticore.core.Native { *; }
+-keepclasseswithmembernames class * { native <methods>; }

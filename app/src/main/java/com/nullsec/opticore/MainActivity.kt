@@ -556,6 +556,8 @@ class MainActivity : Activity() {
             }
         }
 
+        preview.cameraSurfaceOrNull()?.let { ctl.attachPreview(it) }
+
         preview.setOnTouchListener(object : View.OnTouchListener {
             private var downAt = 0L
             private var x0 = 0f

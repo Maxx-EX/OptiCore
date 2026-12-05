@@ -1,0 +1,56 @@
+# OptiCore（光学核心）
+
+Android 专业相机。Kotlin 管界面与会话，C++ 管像素，OpenGL ES 3.1 管显示。
+
+不是滤镜壳子——RAW 解马赛克、线性 DNG 封装、多帧堆栈、3D LUT 都在 native 层自己实现。
+
+## 现状
+
+| 模块 | 状态 |
+|---|---|
+| OC-Bayer | 黑电平、双通道插值去马赛克（自研，未用 AMaZE/VNG） |
+| OC-Fuse | 时域平均堆栈（3/5 帧，无运动对齐，仅静止场景） |
+| OC-Color | 相机矩阵链、ACES 近似色调曲线、3D LUT（内置 8 组 + .cube 导入） |
+| OC-Detail | 亮度域 USM，边缘保护 |
+| OC-IO | DNG 1.4 LinearRaw 写入；JPEG 走系统编码器 |
+
+未接入：HEIF 容器与 10-bit 输出。原因是硬件编码现实——绝大多数 SoC 只有 HEVC Main10 解码，没有 Main10 编码，软编 12MP 要 2–5 秒，体验上不成立。这一步等有明确需求再补 ISOBMFF 写入器。
+
+## 三条采集路径
+
+运行时探测 `CameraCharacteristics` 后自动选择：
+
+1. **RAW16** — 设备同时满足 `LEVEL_3`、`RAW_SENSOR`、`MANUAL_SENSOR`。走完整 Bayer 域管线，可直出 DNG。
+2. **YUV_420_888** — 大多数机器的实际路径。解码到线性光后进同一条尾段处理，DNG 输出为 3 通道 LinearRaw（不伪造 CFA）。
+3. **GPU / NEON 回退** — 显示侧调色全部在片元着色器完成，直方图靠 160×90 离屏 FBO 回读，不额外开流。
+
+## 已放弃的部分
+
+按项目铁律，不做 V4L2 直采与 I2C 寄存器强读。这两条路在商用 SoC 上（ISP 前端由厂商私有驱动配置）基本走不通，写进去只会变成永远跑不起来的死代码。RAW 能力靠 `Camera2` 合规极值 + 完整 Metadata 解析拿到。
+
+## 性能预算
+
+- 预览/视频单帧：1080p60 ≤10 ms，4K30 ≤22 ms，只做空间域处理，不做时域堆栈。
+- 静态照片：12MP 3 帧堆栈，预算 400–800 ms。
+- 天玑 700 这类中端 SoC：预览锁 1080p，静态走 12MP，堆栈默认 3 帧。
+
+## 构建
+
+```bash
+export JAVA_HOME=/path/to/jdk17
+echo "sdk.dir=/path/to/android-sdk" > local.properties
+./gradlew assembleDebug
+```
+
+需要 SDK 33、NDK 25.2、CMake 3.22。产物 `app/build/outputs/apk/debug/app-debug.apk`，ABI 为 arm64-v8a 与 armeabi-v7a。
+
+## 已知问题
+
+- 多帧堆栈没有做帧间对齐。手持移动会产生重影，只适合静止场景或依靠机身防抖。金字塔 LK 光流在计划内但未实现。
+- DNG 的 `ColorMatrix1` 由 `COLOR_CORRECTION_TRANSFORM` 经 sRGB→XYZ 复合后反推，与原厂固件写入的矩阵存在偏差，极端色域下可见色偏。
+- LSC / DPC 表未从 `/vendor/etc/camera/` 提取，RAW 在第三方软件中的边角亮度与坏点校正弱于原厂。
+- 峰值对焦与斑马纹在片元着色器里做，基于外部纹理采样，边缘精度受预览分辨率限制。
+
+## 许可
+
+Apache-2.0。作者：无定工作室（Null Sector）。

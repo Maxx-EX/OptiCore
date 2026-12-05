@@ -45,6 +45,8 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
 
     fun setLut(lut: FloatArray?) = queueEvent { renderer.uploadLut(lut) }
 
+    fun cameraSurfaceOrNull(): Surface? = renderer.currentSurface()
+
     init {
         setEGLContextClientVersion(3)
         setEGLConfigChooser(8, 8, 8, 8, 0, 0)
@@ -89,6 +91,8 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
         private val histBins = IntArray(1024)
         private var lastHist = 0L
         private var frameCount = 0
+
+        fun currentSurface(): Surface? = cameraSurface
 
         fun setSize(s: Size) {
             size = s
@@ -210,9 +214,11 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
             if (now - lastHist > 140) {
                 lastHist = now
                 drawScene(fbo, histW, histH)
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo)
                 histBuf.position(0)
                 GLES30.glReadPixels(0, 0, histW, histH, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, histBuf)
                 histBuf.position(0)
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
                 com.nullsec.opticore.core.Native.histogram(histBuf, histW, histH, histBins)
                 val copy = histBins.copyOf()
                 post { listener?.onHistogram(copy) }

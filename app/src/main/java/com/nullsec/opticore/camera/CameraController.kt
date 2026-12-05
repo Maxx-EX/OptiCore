@@ -129,6 +129,8 @@ class CameraController(private val ctx: Context) {
 
     private fun createSession(preview: Surface) {
         val c = caps ?: return
+        runCatching { session?.close() }
+        session = null
         runCatching { reader?.close() }
         val format = if (useRaw) ImageFormat.RAW_SENSOR else ImageFormat.YUV_420_888
         reader = ImageReader.newInstance(stillSize.width, stillSize.height, format, 3)
@@ -269,18 +271,12 @@ class CameraController(private val ctx: Context) {
 
     /** 多帧连拍：用于静态降噪堆栈。 */
     fun captureBurst(count: Int, onFrame: (Image, Int) -> Unit, onDone: () -> Unit) {
+        val r = reader ?: return
         var left = count
-        for (i in 0 until count) {
-            val b = baseRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
-            applyCommon(b)
-            b.addTarget(reader!!.surface)
-            runCatching { session?.capture(b.build(), resultCb, handler) }
-        }
-        reader?.setOnImageAvailableListener({ ir ->
+        r.setOnImageAvailableListener({ ir ->
             val img = runCatching { ir.acquireNextImage() }.getOrNull() ?: return@setOnImageAvailableListener
             try {
-                val idx = count - left
-                onFrame(img, idx)
+                onFrame(img, count - left)
             } finally {
                 img.close()
             }
@@ -290,6 +286,12 @@ class CameraController(private val ctx: Context) {
                 onDone()
             }
         }, handler)
+        for (i in 0 until count) {
+            val b = baseRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
+            applyCommon(b)
+            b.addTarget(r.surface)
+            runCatching { session?.capture(b.build(), resultCb, handler) }
+        }
     }
 
     fun currentCcm(): FloatArray = resultCcm ?: caps?.ccm ?: Capabilities.identity()
