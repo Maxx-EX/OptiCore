@@ -1038,6 +1038,7 @@ class MainActivity : Activity() {
                 preview.softGlow = softGlow
                 preview.vignette = vig
                 preview.bokeh = bokeh
+                controller?.bokeh = bokeh
                 preview.saturation = 1.02f + 0.03f * skinWarm
                 preview.contrast = -0.02f
                 preview.temp = 0.02f + 0.03f * skinWarm
@@ -1048,6 +1049,7 @@ class MainActivity : Activity() {
                 preview.softGlow = 0f
                 preview.vignette = 0f
                 preview.bokeh = 0f
+                controller?.bokeh = 0f
                 preview.skinWarm = 0f
                 preview.saturation = stillSat
                 preview.contrast = stillCon

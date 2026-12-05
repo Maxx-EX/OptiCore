@@ -93,6 +93,8 @@ class CameraController(private val ctx: Context) {
     var photoRotOffset = 0
     /** HDR 包围：三帧 −1.5 / 0 / +1.5 EV 融合。手动曝光模式下不生效。 */
     var hdr = false
+    /** 人像虚化强度 0..1，成片在原生层按肤色掩膜糊背景。 */
+    var bokeh = 0f
     var faceCount = 0
         private set
 
@@ -864,6 +866,10 @@ class CameraController(private val ctx: Context) {
         ccm: FloatArray, gains: FloatArray,
         onDone: (String) -> Unit, onFail: (String) -> Unit
     ) {
+        // 人像虚化在写成位图之前做，仍是原生 RGBA 直接缓冲，不额外拷贝
+        if (bokeh > 0.001f && !wantDng) {
+            runCatching { Native.bokeh(out, w, h, bokeh) }
+        }
         out.position(0)
         var bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         bmp.copyPixelsFromBuffer(out)

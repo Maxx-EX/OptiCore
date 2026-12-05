@@ -48,6 +48,8 @@ object Native {
         yStride: Int, uvStride: Int, uvPixelStride: Int
     )
 
+    external fun bokeh(rgba: ByteBuffer, width: Int, height: Int, strength: Float): Boolean
+
     external fun hdrBegin(width: Int, height: Int)
 
     external fun hdrAdd(

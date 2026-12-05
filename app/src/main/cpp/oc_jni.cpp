@@ -229,4 +229,12 @@ Java_com_nullsec_opticore_core_Native_hdrFinish(
     return ok ? JNI_TRUE : JNI_FALSE;
 }
 
+JNIEXPORT jboolean JNICALL
+Java_com_nullsec_opticore_core_Native_bokeh(
+        JNIEnv *env, jobject, jobject rgbaBuf, jint w, jint h, jfloat strength) {
+    auto *p = (uint8_t *) env->GetDirectBufferAddress(rgbaBuf);
+    if (!p) return JNI_FALSE;
+    return oc::bokeh_apply(p, w, h, strength) ? JNI_TRUE : JNI_FALSE;
+}
+
 } // extern "C"

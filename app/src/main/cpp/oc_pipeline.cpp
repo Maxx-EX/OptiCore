@@ -826,6 +826,59 @@ namespace oc {
         HdrBuf gHdr;
     }
 
+    // ------------------------------------------------------- 单摄分层虚化
+    // 没有深度图，只有肤色掩膜 + 圆盘采样。边缘一定会破，所以强度可调、
+    // 混合上限压到 0.92，宁可虚化不够也不出"贴纸感"。
+    static inline float skin_mask_rgb(float r, float g, float b) {
+        const float y = 0.299f * r + 0.587f * g + 0.114f * b;
+        const float cb = -0.168736f * r - 0.331264f * g + 0.5f * b + 0.5f;
+        const float cr = 0.5f * r - 0.418688f * g - 0.081312f * b + 0.5f;
+        return (y > 0.12f && cb > 0.29f && cb < 0.51f && cr > 0.51f && cr < 0.69f) ? 1.f : 0.f;
+    }
+
+    bool bokeh_apply(uint8_t *rgba, int w, int h, float strength) {
+        std::lock_guard<std::mutex> lock(gLock);
+        if (!rgba || strength <= 0.001f || w < 32 || h < 32) return false;
+        const float k = strength > 1.f ? 1.f : strength;
+        int R = (int) std::lround((double) std::min(w, h) * (0.002 + 0.009 * k));
+        if (R < 2) R = 2;
+        const int Rd = (int) std::lround(R * 0.7);
+
+        std::vector<uint8_t> src((size_t) w * h * 4);
+        std::memcpy(src.data(), rgba, src.size());
+
+        for (int y = 0; y < h; ++y) {
+            const int y0 = std::max(0, y - R), y1 = std::min(h - 1, y + R);
+            const int yd0 = std::max(0, y - Rd), yd1 = std::min(h - 1, y + Rd);
+            uint8_t *orow = rgba + (size_t) y * w * 4;
+            for (int x = 0; x < w; ++x) {
+                const uint8_t *p = src.data() + ((size_t) y * w + x) * 4;
+                const float m = skin_mask_rgb(p[0] / 255.f, p[1] / 255.f, p[2] / 255.f);
+                const float mixw = (1.f - m) * k;
+                if (mixw <= 0.002f) continue;
+                const int x0 = std::max(0, x - R), x1 = std::min(w - 1, x + R);
+                const int xd0 = std::max(0, x - Rd), xd1 = std::min(w - 1, x + Rd);
+                const uint8_t *a = src.data() + ((size_t) y * w + x0) * 4;
+                const uint8_t *b2 = src.data() + ((size_t) y * w + x1) * 4;
+                const uint8_t *c = src.data() + ((size_t) y0 * w + x) * 4;
+                const uint8_t *d = src.data() + ((size_t) y1 * w + x) * 4;
+                const uint8_t *e = src.data() + ((size_t) yd0 * w + xd1) * 4;
+                const uint8_t *f = src.data() + ((size_t) yd0 * w + xd0) * 4;
+                const uint8_t *g = src.data() + ((size_t) yd1 * w + xd1) * 4;
+                const uint8_t *hh = src.data() + ((size_t) yd1 * w + xd0) * 4;
+                const float inv = 1.f / 9.f;
+                const float br = (a[0] + b2[0] + c[0] + d[0] + e[0] + f[0] + g[0] + hh[0] + p[0]) * inv;
+                const float bg = (a[1] + b2[1] + c[1] + d[1] + e[1] + f[1] + g[1] + hh[1] + p[1]) * inv;
+                const float bb = (a[2] + b2[2] + c[2] + d[2] + e[2] + f[2] + g[2] + hh[2] + p[2]) * inv;
+                const float mw = mixw > 0.92f ? 0.92f : mixw;
+                orow[x * 4 + 0] = (uint8_t) (p[0] + (br - p[0]) * mw);
+                orow[x * 4 + 1] = (uint8_t) (p[1] + (bg - p[1]) * mw);
+                orow[x * 4 + 2] = (uint8_t) (p[2] + (bb - p[2]) * mw);
+            }
+        }
+        return true;
+    }
+
     void hdr_begin(int w, int h) {
         std::lock_guard<std::mutex> lock(gLock);
         gHdr.w = w;
