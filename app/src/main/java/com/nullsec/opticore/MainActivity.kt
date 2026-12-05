@@ -32,6 +32,7 @@ import android.view.SurfaceView
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.ScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -89,6 +90,7 @@ class MainActivity : Activity() {
     private lateinit var zoomRow: LinearLayout
     private val zoomChips = ArrayList<TextView>()
     private lateinit var deck: LinearLayout
+    private lateinit var panelScroll: ScrollView
     private lateinit var actionRow: LinearLayout
     private lateinit var flashBtn: FlashIcon
     private lateinit var gearBtn: GearIcon
@@ -283,11 +285,34 @@ class MainActivity : Activity() {
             setPadding(dp(18), dp(10), dp(18), dp(14))
             visibility = View.GONE
         }
-        deck.addView(panel, LinearLayout.LayoutParams(-1, -2))
+        // 设置面板单独一层：竖屏从底部升起、横屏从右侧滑出，
+        // 都带滚动，高度不再把托盘和取景框顶变形。
+        panelScroll = ScrollView(this).apply {
+            visibility = View.GONE
+            isFillViewport = false
+            setBackgroundColor(Color.parseColor("#0E0E0E"))
+            addView(panel, ViewGroup.LayoutParams(-1, -2))
+        }
+        root.addView(panelScroll, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
 
-        arc = ArcSliderView(this)
-        arc.visibility = View.GONE
-        deck.addView(arc, LinearLayout.LayoutParams(-1, dp(150)))
+        // 滑杆不再塞进托盘：托盘高度固定，滑杆浮在托盘上方，
+        // 一调参数取景框不会跟着被压掉半屏。
+        arc = ArcSliderView(this).apply {
+            visibility = View.GONE
+            background = GradientDrawable().apply {
+                cornerRadius = dp(18).toFloat()
+                setColor(Color.argb(214, 10, 10, 10))
+                setStroke(dp(1), Color.argb(38, 255, 255, 255))
+            }
+        }
+        root.addView(
+            arc,
+            FrameLayout.LayoutParams(-1, dp(118), Gravity.BOTTOM).apply {
+                marginStart = dp(12)
+                marginEnd = dp(12)
+                bottomMargin = dp(240)
+            }
+        )
 
         val paramRow = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
@@ -395,6 +420,12 @@ class MainActivity : Activity() {
         root.addView(deck, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         // 托盘最后加入且提到最上层，保证按钮永远压在取景器之上收得到点击
         deck.bringToFront()
+        deck.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+            if (bottom - top == oldBottom - oldTop) return@addOnLayoutChangeListener
+            val lp = arc.layoutParams as FrameLayout.LayoutParams
+            lp.bottomMargin = (bottom - top) + dp(6)
+            arc.layoutParams = lp
+        }
         setContentView(root)
         root.setOnApplyWindowInsetsListener { _, insets ->
             @Suppress("DEPRECATION")
@@ -599,11 +630,16 @@ class MainActivity : Activity() {
     }
 
     private fun togglePanel() {
-        panel.visibility = if (panel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        val show = panelScroll.visibility != View.VISIBLE
+        panelScroll.visibility = if (show) View.VISIBLE else View.GONE
+        if (show) panelScroll.bringToFront() else deck.bringToFront()
         if (panel.childCount == 0) buildPanel()
     }
 
     private fun buildPanel() {
+        val headRow = row()
+        headRow.addView(toggle("收起面板", false) { togglePanel() })
+        panel.addView(headRow)
         panel.addView(sectionTitle("处理域"))
         val domainRow = row()
         domainRow.addView(toggle("RAW16", rawMode) { on -> toggleRaw(on) })
@@ -941,6 +977,17 @@ class MainActivity : Activity() {
         preview.extraRot = -displayRot + rotOffset
         controller?.deviceRotation = displayRot
         topDock.setPadding(dp(18), if (compact) dp(10) else dp(38), dp(14), 0)
+        // 竖屏：底部升起的抽屉，最多占半屏；横屏：右侧窄栏，整屏高
+        panelScroll.layoutParams = if (compact) {
+            FrameLayout.LayoutParams(dp(330), -1, Gravity.END).apply {
+                topMargin = dp(54)
+                bottomMargin = dp(10)
+            }
+        } else {
+            FrameLayout.LayoutParams(
+                -1, (resources.displayMetrics.heightPixels * 0.52f).toInt(), Gravity.BOTTOM
+            )
+        }
         val sz = if (compact) dp(64) else dp(78)
         shutterBtn.layoutParams = LinearLayout.LayoutParams(sz, sz)
         shutterBtn.requestLayout()
@@ -954,6 +1001,11 @@ class MainActivity : Activity() {
         super.onConfigurationChanged(newConfig)
         applyProfile()
         refreshStatus()
+        // 窗口面会重建，稍等一下再把新的相机面接回去，不然会定格在最后一帧
+        ui.postDelayed({
+            preview.cameraSurfaceOrNull()?.let { controller?.attachPreview(it) }
+            preview.requestRender()
+        }, 180)
     }
 
     private fun cycleTimer() {
@@ -1215,12 +1267,39 @@ class MainActivity : Activity() {
         ctl.updateRepeating()
     }
 
+    private var lastStamp = -1L
+    private var stallCount = 0
+
+    /** 取景看门狗：2 秒没新帧就重建一次会话，宁可闪一下也别定格。 */
+    private val stallWatch = object : Runnable {
+        override fun run() {
+            if (controller != null && controller?.recording != true && !isFinishing) {
+                val st = preview.frameStamp
+                if (st != lastStamp) {
+                    lastStamp = st
+                    stallCount = 0
+                } else {
+                    stallCount++
+                    if (stallCount >= 2) {
+                        stallCount = 0
+                        runCatching { controller?.nudge() }
+                    }
+                }
+            }
+            ui.postDelayed(this, 2000)
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         overlay.onResume()
+        ui.removeCallbacks(stallWatch)
+        ui.postDelayed(stallWatch, 2500)
+        preview.cameraSurfaceOrNull()?.let { controller?.attachPreview(it) }
     }
 
     override fun onPause() {
+        ui.removeCallbacks(stallWatch)
         overlay.onPause()
         ui.removeCallbacks(recTick)
         if (controller?.recording == true) {

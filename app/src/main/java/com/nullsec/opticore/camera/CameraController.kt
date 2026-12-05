@@ -139,8 +139,26 @@ class CameraController(private val ctx: Context) {
     }
 
     fun attachPreview(surface: Surface) {
+        // 窗口面重建（旋转、切回前台）时不能只改字段：老会话还挂在已废弃的面上，
+        // 取景就停在最后一帧。换面必须重建会话。
+        if (device != null) {
+            if (previewSurface !== surface) {
+                previewSurface = surface
+                if (!recording) createSession(surface)
+            }
+            return
+        }
         previewSurface = surface
         open(surface)
+    }
+
+    /** 取景卡死时的兜底：重建一次预览会话。 */
+    fun nudge() {
+        if (recording) return
+        val s = previewSurface ?: return
+        val d = device ?: return
+        if (d == null) return
+        createSession(s)
     }
 
     /** 换一条预览通路（GL 失败时切到兼容 SurfaceView）。 */

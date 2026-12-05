@@ -61,7 +61,7 @@ class ArcSliderView(context: Context) : View(context) {
     }
 
     private fun geometry(): Triple<Float, Float, Float> {
-        val r = min(width * 0.42f, height * 0.92f)
+        val r = min(width * 0.40f, height * 0.88f)
         return Triple(width / 2f, height * 0.94f, r)
     }
 
@@ -87,8 +87,8 @@ class ArcSliderView(context: Context) : View(context) {
         canvas.drawCircle(tx, ty, dp(5.5f), thumb)
         canvas.drawCircle(tx, ty, dp(9f), activePaint)
 
-        canvas.drawText(label, cx, cy - dp(46f), labelPaint.apply { textAlign = Paint.Align.CENTER })
-        canvas.drawText(valueText, cx, cy - dp(20f), valuePaint.apply { textAlign = Paint.Align.CENTER })
+        canvas.drawText(label, cx, cy - dp(44f), labelPaint.apply { textAlign = Paint.Align.CENTER })
+        canvas.drawText(valueText, cx, cy - dp(18f), valuePaint.apply { textAlign = Paint.Align.CENTER })
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {

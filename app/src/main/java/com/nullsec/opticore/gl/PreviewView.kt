@@ -83,6 +83,10 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
 
     fun cameraSurfaceOrNull(): Surface? = renderer.currentSurface()
 
+    /** 每来一帧 +1，上层据此判断取景是不是卡住了。 */
+    @Volatile var frameStamp = 0L
+        private set
+
     init {
         setEGLContextClientVersion(3)
         preserveEGLContextOnPause = true
@@ -191,6 +195,16 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
         }
 
         override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+            // 旋转/切后台会重建窗口面：旧 SurfaceTexture 必须放掉，
+            // 否则相机会一直写进已经没人渲染的那张纹理，画面就定格在最后一帧。
+            surfaceTexture?.let {
+                runCatching { it.setOnFrameAvailableListener(null) }
+                runCatching { it.release() }
+            }
+            cameraSurface?.let { runCatching { it.release() } }
+            surfaceTexture = null
+            cameraSurface = null
+
             // 1) 相机纹理与表面先落地
             val tex = IntArray(1)
             GLES30.glGenTextures(1, tex, 0)
@@ -319,6 +333,7 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
         }
 
         override fun onFrameAvailable(st: SurfaceTexture?) {
+            frameStamp++
             requestRender()
         }
 
