@@ -64,6 +64,8 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
     @Volatile var vignette = 0f
     /** 人像背景虚化强度 0..1（单摄分层近似） */
     @Volatile var bokeh = 0f
+    /** 实时色度降噪 0..1，取景与录像同时生效 */
+    @Volatile var denoise = 0f
     @Volatile var zebraThreshold = 0.92f
     @Volatile var mirror = false
     /** 与相机裁剪倍率一致的预览放大。 */
@@ -141,6 +143,7 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
         private var uSoft = -1
         private var uVig = -1
         private var uBokeh = -1
+        private var uDenoise = -1
         private var uTint = -1
         private var uPeaking = -1
         private var uZebra = -1
@@ -292,6 +295,7 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
             uSoft = GLES30.glGetUniformLocation(program, "uSoft")
             uVig = GLES30.glGetUniformLocation(program, "uVig")
             uBokeh = GLES30.glGetUniformLocation(program, "uBokeh")
+            uDenoise = GLES30.glGetUniformLocation(program, "uDenoise")
             uTint = GLES30.glGetUniformLocation(program, "uTint")
             uPeaking = GLES30.glGetUniformLocation(program, "uPeaking")
             uZebra = GLES30.glGetUniformLocation(program, "uZebra")
@@ -454,6 +458,7 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
             GLES30.glUniform1f(uSoft, softGlow)
             GLES30.glUniform1f(uVig, vignette)
             GLES30.glUniform1f(uBokeh, bokeh)
+            GLES30.glUniform1f(uDenoise, denoise)
             GLES30.glUniform1f(uTint, tint)
             GLES30.glUniform2f(uTexel, 1f / size.width, 1f / size.height)
             GLES30.glUniform1f(uFlip, if (mirror) 1f else 0f)
@@ -556,6 +561,7 @@ uniform float uPeaking, uZebra, uZebraTh, uLutOn;
 uniform float uClarity;
 uniform float uFalse;
 uniform float uBeauty, uSkinWarm, uSoft, uVig, uBokeh;
+uniform float uDenoise;
 uniform vec2 uTexel;
 uniform float uFlip;
 in vec2 vUv;
@@ -603,6 +609,29 @@ void main(){
         c.r += 0.05 * uSkinWarm * skin;
         c.b -= 0.04 * uSkinWarm * skin;
         c *= 1.0 + 0.02 * skin * uBeauty;
+    }
+
+    // 实时色度降噪：只动 Cb/Cr，亮度原样保留，所以细节不会被糊掉。
+    // 权重按亮度差给，彩色边缘（亮度差大）不参与平均。
+    if (uDenoise > 0.001) {
+        vec2 d = uTexel * 1.5;
+        vec3 nb = c;
+        nb += texture(uTex, uv + vec2(d.x, 0.0)).rgb;
+        nb += texture(uTex, uv - vec2(d.x, 0.0)).rgb;
+        nb += texture(uTex, uv + vec2(0.0, d.y)).rgb;
+        nb += texture(uTex, uv - vec2(0.0, d.y)).rgb;
+        nb *= 0.2;
+        float yc = 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
+        float yb = 0.299 * nb.r + 0.587 * nb.g + 0.114 * nb.b;
+        float k = 1.0 - smoothstep(0.02, 0.16, abs(yc - yb));
+        float amt = clamp(k * uDenoise, 0.0, 1.0);
+        float cb = -0.168736 * c.r - 0.331264 * c.g + 0.5 * c.b;
+        float cr = 0.5 * c.r - 0.418688 * c.g - 0.081312 * c.b;
+        float cb2 = -0.168736 * nb.r - 0.331264 * nb.g + 0.5 * nb.b;
+        float cr2 = 0.5 * nb.r - 0.418688 * nb.g - 0.081312 * nb.b;
+        cb = mix(cb, cb2, amt);
+        cr = mix(cr, cr2, amt);
+        c = vec3(yc + 1.402 * cr, yc - 0.344136 * cb - 0.714136 * cr, yc + 1.772 * cb);
     }
 
     // 局部对比：只补真边缘，且按中间调加权，暗部与高光两端收着，抑制光晕

@@ -610,7 +610,7 @@ class CameraController(private val ctx: Context) {
                             val out = directBuffer(accW * accH * 4)
                             val ok = Native.stackFinish(
                                 out, gains, ccm, evScale, contrast, saturation, temp, tint,
-                                sharpen, lut, wantDng
+                                sharpen, denoise, lut, wantDng
                             )
                             if (!ok) { onFail("堆栈失败"); return@execute }
                             saveRgba(out, accW, accH, wantDng, ccm, gains, onDone, onFail)
@@ -668,7 +668,7 @@ class CameraController(private val ctx: Context) {
                             val out = directBuffer(accW * accH * 4)
                             val ok = Native.hdrFinish(
                                 out, gains, ccm, evScale, contrast, saturation, temp, tint,
-                                sharpen, lut, wantDng
+                                sharpen, denoise, lut, wantDng
                             )
                             if (!ok) { onFail("HDR 融合失败"); return@execute }
                             saveRgba(out, accW, accH, wantDng, ccm, gains, onDone, onFail)
@@ -711,14 +711,14 @@ class CameraController(private val ctx: Context) {
                                 f.raw, f.w, f.h, f.rawStride, caps?.cfa ?: 0,
                                 (caps?.blackLevel ?: 64).toFloat(), (caps?.whiteLevel ?: 1023).toFloat(),
                                 out, gains, ccm, evScale, contrast, saturation, temp, tint, sharpen,
-                                lut, wantDng
+                                denoise, lut, wantDng
                             )
                         } else {
                             Native.processYuv(
                                 f.y, f.u, f.v, f.w, f.h,
                                 f.yStride, f.uStride, f.uPixel,
                                 out, gains, ccm, evScale, contrast, saturation, temp, tint, sharpen,
-                                lut, wantDng
+                                denoise, lut, wantDng
                             )
                         }
                         if (!ok) { onFail("管线处理失败"); return@execute }
@@ -870,7 +870,6 @@ class CameraController(private val ctx: Context) {
     ) {
         // 顺序有讲究：先降噪再虚化，否则噪点会被圆盘采样摊成一片彩色雾。
         // 两者都只作用于 8 位 RGBA 预览成片，DNG 走的是另一条线性缓存，不受影响。
-        if (denoise > 0.001f) runCatching { Native.denoise(out, w, h, denoise) }
         if (bokeh > 0.001f) runCatching { Native.bokeh(out, w, h, bokeh) }
         out.position(0)
         var bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)

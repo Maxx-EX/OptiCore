@@ -1054,6 +1054,7 @@ class MainActivity : Activity() {
     /** 按模式把整组外观参数下发到取景，成片读同一组值，做到所见即所得。 */
     private fun applyLook() {
         controller?.denoise = denoise
+        preview.denoise = denoise
         when (mode) {
             Mode.PORTRAIT -> {
                 preview.beauty = beauty

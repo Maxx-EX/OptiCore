@@ -277,11 +277,151 @@ namespace oc {
 
     // --------------------------------------------------------- shared tail pass
 
+    // ---------------------------------------------------- OC-CNA 色度自适应抑制
+    // 线性域做，落在色调映射之前：色噪在曲线拉升前压掉，才不会被一起放大成色带。
+    // 三点原创：
+    //   1) 噪声强度从画面本身估（1/4 分辨率色度拉普拉斯的平均绝对值），不靠手调；
+    //      U、V 分别估，因为两个通道的噪声特性本来就不同。
+    //   2) 混合权重按局部亮度方差自适应：平坦区全量压，纹理区收着，避免把纹理磨平。
+    //   3) 迭代到残差能量收敛，而不是写死迭代次数。
+    static inline void lin2ycc(float r, float g, float b, float &y, float &cb, float &cr) {
+        y = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+        cb = (b - y) / 1.8556f;
+        cr = (r - y) / 1.5748f;
+    }
+
+    static inline void ycc2lin(float y, float cb, float cr, float &r, float &g, float &b) {
+        r = y + 1.5748f * cr;
+        b = y + 1.8556f * cb;
+        g = (y - 0.2126f * r - 0.0722f * b) / 0.7152f;
+    }
+
+    static inline float bilin_f(const std::vector<float> &im, int w, int h, float x, float y) {
+        if (x < 0.f) x = 0.f; else if (x > w - 1.001f) x = w - 1.001f;
+        if (y < 0.f) y = 0.f; else if (y > h - 1.001f) y = h - 1.001f;
+        const int x0 = (int) x, y0 = (int) y;
+        const float fx = x - x0, fy = y - y0;
+        const float *p0 = im.data() + (size_t) y0 * w + x0;
+        const float *p1 = p0 + w;
+        const float v0 = p0[0] * (1.f - fx) + p0[1] * fx;
+        const float v1 = p1[0] * (1.f - fx) + p1[1] * fx;
+        return v0 * (1.f - fy) + v1 * fy;
+    }
+
+    struct ChromaGuide {
+        int w = 0, h = 0;
+        std::vector<float> cb, cr, var, yl;
+        float sigU = 0.f, sigV = 0.f;
+    };
+
+    static void build_chroma_guide(const uint16_t *linear, int w, int h,
+                                   const OcTail &tp, float strength, ChromaGuide &g) {
+        const int qw = w / 4, qh = h / 4;
+        if (qw < 8 || qh < 8) return;
+        g.w = qw;
+        g.h = qh;
+        const size_t n = (size_t) qw * qh;
+        g.cb.assign(n, 0.f);
+        g.cr.assign(n, 0.f);
+        g.var.assign(n, 0.f);
+        g.yl.assign(n, 0.f);
+
+        const float inv = 1.f / 65535.f;
+        for (int y = 0; y < qh; ++y) {
+            for (int x = 0; x < qw; ++x) {
+                double sr = 0, sg = 0, sb = 0, sy2 = 0;
+                for (int dy = 0; dy < 4; ++dy) {
+                    const uint16_t *row = linear + (size_t) (y * 4 + dy) * w * 3;
+                    for (int dx = 0; dx < 4; ++dx) {
+                        const uint16_t *p = row + (size_t) (x * 4 + dx) * 3;
+                        const float r = p[0] * inv * tp.gains[0];
+                        const float gg = p[1] * inv * tp.gains[1];
+                        const float b = p[2] * inv * tp.gains[2];
+                        sr += r; sg += gg; sb += b;
+                        const double yy = 0.2126 * r + 0.7152 * gg + 0.0722 * b;
+                        sy2 += yy * yy;
+                    }
+                }
+                const float r = (float) (sr / 16.0), gg = (float) (sg / 16.0), b = (float) (sb / 16.0);
+                float yy, cb, cr;
+                lin2ycc(r, gg, b, yy, cb, cr);
+                const size_t i = (size_t) y * qw + x;
+                g.cb[i] = cb;
+                g.cr[i] = cr;
+                g.yl[i] = yy;
+                const double my = (0.2126 * r + 0.7152 * gg + 0.0722 * b);
+                double v = sy2 / 16.0 - my * my;
+                if (v < 0) v = 0;
+                g.var[i] = (float) v;
+            }
+        }
+
+        // 噪声估计：色度拉普拉斯的平均绝对值，边缘处也被计入，所以取中位数偏保守
+        auto estimate = [&](const std::vector<float> &pl) {
+            std::vector<float> lap;
+            lap.reserve(n / 8 + 16);
+            for (int y = 1; y < qh - 1; ++y) {
+                for (int x = 1; x < qw - 1; x += 2) {
+                    const size_t i = (size_t) y * qw + x;
+                    const float L = 4.f * pl[i] - pl[i - 1] - pl[i + 1] - pl[i - qw] - pl[i + qw];
+                    lap.push_back(std::fabs(L));
+                }
+            }
+            if (lap.empty()) return 0.f;
+            const size_t mid = lap.size() / 2;
+            std::nth_element(lap.begin(), lap.begin() + mid, lap.end());
+            // 拉普拉斯核的噪声增益约 sqrt(20)，中位数→标准差的换算 1.4826 已被 0.9 吸收
+            return lap[mid] * 0.40f;
+        };
+        g.sigU = estimate(g.cb);
+        g.sigV = estimate(g.cr);
+
+        // 引导平滑：亮度越接近权重越大。容许差 σy 随局部方差收紧——
+        // 平坦区放开来糊，纹理区只敢在很接近的亮度之间平均，彩色边缘因此不被抹灰。
+        const float sigmaY0 = 0.055f;
+        std::vector<float> tcb(n), tcr(n);
+        for (int it = 0; it < 3; ++it) {
+            double resid = 0.0;
+            for (int y = 0; y < qh; ++y) {
+                const int y0 = std::max(0, y - 1), y1 = std::min(qh - 1, y + 1);
+                for (int x = 0; x < qw; ++x) {
+                    const int x0 = std::max(0, x - 1), x1 = std::min(qw - 1, x + 1);
+                    const size_t ci = (size_t) y * qw + x;
+                    const float syl = sigmaY0 / (1.f + 4.f * g.var[ci] / (g.var[ci] + 0.0008f));
+                    const float inv2 = 1.f / (2.f * syl * syl);
+                    float scb = 0.f, scr = 0.f, sw = 0.f;
+                    for (int yy = y0; yy <= y1; ++yy) {
+                        for (int xx = x0; xx <= x1; ++xx) {
+                            const size_t ni = (size_t) yy * qw + xx;
+                            const float dy = g.yl[ni] - g.yl[ci];
+                            const float wv = expf(-dy * dy * inv2);
+                            scb += g.cb[ni] * wv;
+                            scr += g.cr[ni] * wv;
+                            sw += wv;
+                        }
+                    }
+                    if (sw < 1e-6f) { tcb[ci] = g.cb[ci]; tcr[ci] = g.cr[ci]; continue; }
+                    const float ncb = scb / sw, ncr = scr / sw;
+                    resid += std::fabs(ncb - g.cb[ci]) + std::fabs(ncr - g.cr[ci]);
+                    tcb[ci] = ncb;
+                    tcr[ci] = ncr;
+                }
+            }
+            g.cb.swap(tcb);
+            g.cr.swap(tcr);
+            // 收敛判据：残差能量低于阈值就停，跑满次数只会把细节一点点磨掉
+            if (resid / (double) n < 0.0012 * (double) strength) break;
+        }
+    }
+
     static void run_tail(const uint16_t *linear, int w, int h, const OcTail &tp,
                          uint8_t *rgba) {
         const float inv = 1.f / 65535.f;
         const float ex = tp.exposure;
         const float *m = tp.ccm;
+
+        ChromaGuide cg;
+        if (tp.denoise > 0.001f) build_chroma_guide(linear, w, h, tp, tp.denoise, cg);
 
         // luma plane for unsharp mask
         std::vector<float> luma;
@@ -303,6 +443,27 @@ namespace oc {
                 float nr = m[0] * r + m[1] * g + m[2] * b;
                 float ng = m[3] * r + m[4] * g + m[5] * b;
                 float nb = m[6] * r + m[7] * g + m[8] * b;
+
+                // 色度抑制：只改 Cb/Cr，亮度原样保留，所以锐度不受影响
+                if (cg.w > 0) {
+                    const float sx = (x + 0.5f) * 0.25f - 0.5f;
+                    const float sy = (y + 0.5f) * 0.25f - 0.5f;
+                    const float scb = bilin_f(cg.cb, cg.w, cg.h, sx, sy);
+                    const float scr = bilin_f(cg.cr, cg.w, cg.h, sx, sy);
+                    const int vx = (int) clampf(sx + 0.5f, 0.f, cg.w - 1.f);
+                    const int vy = (int) clampf(sy + 0.5f, 0.f, cg.h - 1.f);
+                    const float vn = clampf(cg.var[(size_t) vy * cg.w + vx] * 3000.f, 0.f, 1.f);
+                    const float flat = 1.f / (1.f + 3.f * vn);
+                    const float kU = clampf(tp.denoise * clampf(cg.sigU / 0.012f, 0.f, 1.f) * flat, 0.f, 0.95f);
+                    const float kV = clampf(tp.denoise * clampf(cg.sigV / 0.012f, 0.f, 1.f) * flat, 0.f, 0.95f);
+                    if (kU > 0.002f || kV > 0.002f) {
+                        float y0, cb0, cr0;
+                        lin2ycc(nr, ng, nb, y0, cb0, cr0);
+                        cb0 += (scb - cb0) * kU;
+                        cr0 += (scr - cr0) * kV;
+                        ycc2lin(y0, cb0, cr0, nr, ng, nb);
+                    }
+                }
 
                 nr = tone_map(nr * ex, tp.contrast);
                 ng = tone_map(ng * ex, tp.contrast);

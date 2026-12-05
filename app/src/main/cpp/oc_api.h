@@ -15,6 +15,7 @@ struct OcTail {
     float temp;        // -1..1
     float tint;        // -1..1
     float sharpen;     // 0..2
+    float denoise;     // 0..1 色度自适应抑制强度
     const float *lut;
     int lutSize;
 };

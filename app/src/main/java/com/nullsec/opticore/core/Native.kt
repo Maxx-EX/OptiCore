@@ -23,7 +23,7 @@ object Native {
         out: ByteBuffer,
         gains: FloatArray, ccm: FloatArray,
         exposure: Float, contrast: Float, saturation: Float,
-        temp: Float, tint: Float, sharpen: Float,
+        temp: Float, tint: Float, sharpen: Float, denoise: Float,
         lut: FloatArray?, keepLinear: Boolean
     ): Boolean
 
@@ -32,7 +32,7 @@ object Native {
         black: Float, white: Float, out: ByteBuffer,
         gains: FloatArray, ccm: FloatArray,
         exposure: Float, contrast: Float, saturation: Float,
-        temp: Float, tint: Float, sharpen: Float,
+        temp: Float, tint: Float, sharpen: Float, denoise: Float,
         lut: FloatArray?, keepLinear: Boolean
     ): Boolean
 
@@ -64,7 +64,7 @@ object Native {
         out: ByteBuffer,
         gains: FloatArray, ccm: FloatArray,
         exposure: Float, contrast: Float, saturation: Float,
-        temp: Float, tint: Float, sharpen: Float,
+        temp: Float, tint: Float, sharpen: Float, denoise: Float,
         lut: FloatArray?, keepLinear: Boolean
     ): Boolean
 
@@ -72,7 +72,7 @@ object Native {
         out: ByteBuffer,
         gains: FloatArray, ccm: FloatArray,
         exposure: Float, contrast: Float, saturation: Float,
-        temp: Float, tint: Float, sharpen: Float,
+        temp: Float, tint: Float, sharpen: Float, denoise: Float,
         lut: FloatArray?, keepLinear: Boolean
     ): Boolean
 }
