@@ -571,7 +571,9 @@ class CameraController(private val ctx: Context) {
         val ccm = currentCcm()
         val gains = currentGains()
         val pixels = stillSize.width.toLong() * stillSize.height
-        val n = if (pixels > 8_000_000L) frames.coerceAtMost(3) else frames.coerceAtMost(5)
+        // 夜景要吃到 8 帧；12MP 以上降到 4 帧，否则单次拍摄时间过长手会晃
+        val cap = if (pixels > 8_000_000L) 4 else 8
+        val n = frames.coerceAtMost(cap)
 
         if (n <= 1 || useRaw) {
             captureOne(r, s, ccm, gains, evScale, contrast, saturation, temp, tint, sharpen, lut, wantDng, onDone, onFail)
@@ -604,6 +606,11 @@ class CameraController(private val ctx: Context) {
                     }
                 }
                 left--
+                if (left > 0) {
+                    // 串行下发：一次性排 8 个请求会超过 HAL 的管线深度，后面的帧直接丢
+                    val req = safeBuild(CameraDevice.TEMPLATE_STILL_CAPTURE, true)
+                    if (req != null) runCatching { s.capture(req, resultCb, handler) }
+                }
                 if (left <= 0) {
                     ir.setOnImageAvailableListener(null, null)
                     io.execute {
@@ -624,10 +631,9 @@ class CameraController(private val ctx: Context) {
             }, handler)
         }.onFailure { onFail("连拍监听注册失败：${it.message}"); return }
 
-        repeat(n) {
-            val req = safeBuild(CameraDevice.TEMPLATE_STILL_CAPTURE, true) ?: return@repeat
-            runCatching { s.capture(req, resultCb, handler) }
-        }
+        val first = safeBuild(CameraDevice.TEMPLATE_STILL_CAPTURE, true)
+        if (first == null) { onFail("请求构建失败"); return }
+        runCatching { s.capture(first, resultCb, handler) }
         requestPreview()
     }
 

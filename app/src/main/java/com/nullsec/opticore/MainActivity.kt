@@ -780,8 +780,11 @@ class MainActivity : Activity() {
 
         panel.addView(sectionTitle("多帧堆栈"))
         val frameRow = row()
-        listOf(1, 3, 5).forEach { n ->
-            frameRow.addView(toggle("${n}F", frames == n) { frames = n })
+        listOf(1, 3, 5, 8).forEach { n ->
+            frameRow.addView(toggle(if (n == 8) "夜景 8F" else "${n}F", frames == n) {
+                frames = n
+                if (n == 8) toast("夜景：8 帧合成，约 4 秒，手别动")
+            })
         }
         val hdrOn = controller?.hdr == true
         val hdrBtn = toggle("HDR 包围", hdrOn) {
