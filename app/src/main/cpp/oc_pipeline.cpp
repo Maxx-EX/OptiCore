@@ -602,6 +602,103 @@ namespace oc {
         gStack.n++;
     }
 
+    // ------------------------------------------------------------- HDR 包围
+    // 三帧不同曝光按"曝光适中度"加权融合，权重用亮度的钟形曲线，
+    // 过暗与过亮的部分自动让位给另一帧，比单帧拉曲线干净。
+    namespace {
+        struct HdrBuf {
+            std::vector<float> acc;
+            std::vector<float> wsum;
+            int w = 0, h = 0, n = 0;
+            std::vector<uint8_t> refLuma;
+            int qw = 0, qh = 0;
+        };
+        HdrBuf gHdr;
+    }
+
+    void hdr_begin(int w, int h) {
+        std::lock_guard<std::mutex> lock(gLock);
+        gHdr.w = w;
+        gHdr.h = h;
+        gHdr.n = 0;
+        gHdr.acc.assign((size_t) w * h * 3, 0.f);
+        gHdr.wsum.assign((size_t) w * h, 0.f);
+        gHdr.refLuma.clear();
+        gHdr.qw = w / 4;
+        gHdr.qh = h / 4;
+    }
+
+    void hdr_add(const uint8_t *Y, const uint8_t *U, const uint8_t *V,
+                 int w, int h, int yStride, int uvStride, int uvPixelStride, float gain) {
+        std::lock_guard<std::mutex> lock(gLock);
+        if ((int) gHdr.acc.size() != w * h * 3) return;
+
+        std::vector<uint8_t> curLuma;
+        int qw = 0, qh = 0;
+        int dx = 0, dy = 0;
+        quarter_luma(Y, w, h, yStride, curLuma, qw, qh);
+        if (qw > 0) {
+            if (gHdr.refLuma.size() != curLuma.size()) {
+                gHdr.refLuma = curLuma;
+                gHdr.qw = qw;
+                gHdr.qh = qh;
+            } else {
+                best_shift(gHdr.refLuma, curLuma, qw, qh, 4, dx, dy);
+                dx *= 4; dy *= 4;
+            }
+        }
+
+        const float g = gain <= 0.f ? 1.f : gain;
+        for (int y = 0; y < h; ++y) {
+            int sy = y + dy;
+            if (sy < 0) sy = 0; else if (sy >= h) sy = h - 1;
+            const uint8_t *yrow = Y + (size_t) sy * yStride;
+            const uint8_t *urow = U + (size_t) (sy >> 1) * uvStride;
+            const uint8_t *vrow = V + (size_t) (sy >> 1) * uvStride;
+            float *orow = gHdr.acc.data() + (size_t) y * w * 3;
+            float *wrow = gHdr.wsum.data() + (size_t) y * w;
+            for (int x = 0; x < w; ++x) {
+                int sx = x + dx;
+                if (sx < 0) sx = 0; else if (sx >= w) sx = w - 1;
+                int ui = (sx >> 1) * uvPixelStride;
+                int yy = yrow[sx];
+                float R = clampf((yy - 16.f) * 1.164f + 1.793f * (vrow[ui] - 128.f), 0.f, 255.f) / 255.f;
+                float G = clampf((yy - 16.f) * 1.164f - 0.213f * (urow[ui] - 128.f) - 0.533f * (vrow[ui] - 128.f), 0.f, 255.f) / 255.f;
+                float B = clampf((yy - 16.f) * 1.164f + 2.112f * (urow[ui] - 128.f), 0.f, 255.f) / 255.f;
+                float lr = srgb_decode(R) * g;
+                float lg = srgb_decode(G) * g;
+                float lb = srgb_decode(B) * g;
+                float L = 0.2126f * lr + 0.7152f * lg + 0.0722f * lb;
+                // 钟形权重：0.18 中灰附近最高，0 与 1 两端几乎为 0
+                float t = (L - 0.18f) / 0.30f;
+                float wgt = expf(-t * t) + 0.015f;
+                orow[x * 3 + 0] += lr * wgt;
+                orow[x * 3 + 1] += lg * wgt;
+                orow[x * 3 + 2] += lb * wgt;
+                wrow[x] += wgt;
+            }
+        }
+        gHdr.n++;
+    }
+
+    bool hdr_finish(uint8_t *rgba, const OcTail &tp, bool keepLinear) {
+        std::lock_guard<std::mutex> lock(gLock);
+        if (gHdr.n <= 0 || gHdr.acc.empty()) return false;
+        const int w = gHdr.w, h = gHdr.h;
+        std::vector<uint16_t> lin((size_t) w * h * 3);
+        for (size_t i = 0; i < (size_t) w * h; ++i) {
+            float ws = gHdr.wsum[i];
+            float inv = ws > 1e-6f ? 1.f / ws : 0.f;
+            for (int c = 0; c < 3; ++c) {
+                float v = gHdr.acc[i * 3 + c] * inv;
+                lin[i * 3 + c] = (uint16_t) (clampf(v, 0.f, 1.f) * 65535.f);
+            }
+        }
+        run_tail(lin.data(), w, h, tp, rgba);
+        if (keepLinear) cache_linear(lin.data(), w, h);
+        return true;
+    }
+
     bool stack_finish(uint8_t *rgba, const OcTail &tp, bool keepLinear) {
         std::lock_guard<std::mutex> lock(gLock);
         if (gStack.n <= 0 || gStack.acc.empty()) return false;

@@ -40,6 +40,11 @@ void stack_add(const uint8_t *Y, const uint8_t *U, const uint8_t *V,
                int w, int h, int yStride, int uvStride, int uvPixelStride);
 bool stack_finish(uint8_t *rgba, const OcTail &tail, bool keepLinear);
 
+void hdr_begin(int w, int h);
+void hdr_add(const uint8_t *Y, const uint8_t *U, const uint8_t *V,
+             int w, int h, int yStride, int uvStride, int uvPixelStride, float gain);
+bool hdr_finish(uint8_t *rgba, const OcTail &tail, bool keepLinear);
+
 } // namespace oc
 
 #endif // OPTICORE_API_H

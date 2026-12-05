@@ -91,6 +91,8 @@ class CameraController(private val ctx: Context) {
     var deviceRotation = 0
     /** 照片方向手工补偿，0/90/180/270，给不同 HAL 的奇葩方向兜底。 */
     var photoRotOffset = 0
+    /** HDR 包围：三帧 −1.5 / 0 / +1.5 EV 融合。手动曝光模式下不生效。 */
+    var hdr = false
     var faceCount = 0
         private set
 
@@ -290,13 +292,13 @@ class CameraController(private val ctx: Context) {
      * 构建请求：逐键 set 各自 try，任何一个被设备拒绝就跳过，整体 build 再兜一次。
      * 宁可少一个参数，也不让异常冒到 UI 线程。
      */
-    private fun safeBuild(template: Int, still: Boolean): CaptureRequest? {
+    private fun safeBuild(template: Int, still: Boolean, evBias: Float = 0f): CaptureRequest? {
         val d = device ?: return null
         val built = runCatching {
             val b = d.createCaptureRequest(template)
             previewSurface?.let { b.addTarget(it) }
             if (still) reader?.let { b.addTarget(it.surface) }
-            applyCommon(b, still)
+            applyCommon(b, still, evBias)
             b.build()
         }
         if (built.isSuccess) return built.getOrNull()
@@ -312,7 +314,7 @@ class CameraController(private val ctx: Context) {
         return plain.getOrNull()
     }
 
-    private fun applyCommon(b: CaptureRequest.Builder, still: Boolean = false) {
+    private fun applyCommon(b: CaptureRequest.Builder, still: Boolean = false, evBias: Float = 0f) {
         val c = caps ?: return
 
         fun put(key: CaptureRequest.Key<Int>, v: Int) { runCatching { b.set(key, v) } }
@@ -350,7 +352,8 @@ class CameraController(private val ctx: Context) {
             }
         } else {
             put(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-            val ae = when (flash) {
+            // HDR 三帧里只闪一次会让后两帧发黑，所以包围期间强制不闪
+            val ae = if (hdr) CaptureRequest.CONTROL_AE_MODE_ON else when (flash) {
                 1 -> CaptureRequest.CONTROL_AE_MODE_ON_AUTO_FLASH
                 2 -> CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH
                 else -> CaptureRequest.CONTROL_AE_MODE_ON
@@ -360,11 +363,14 @@ class CameraController(private val ctx: Context) {
             // 之前无条件写 FLASH_MODE_OFF，天玑这颗 HAL 会据此跳过闪光。
             if (flash == 3) {
                 runCatching { b.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH) }
-            } else if (flash == 2 && still) {
+            } else if (flash == 2 && still && !hdr) {
                 runCatching { b.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_SINGLE) }
             }
             put(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO)
-            put(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, ev.coerceIn(c.evMin, c.evMax))
+            put(
+                CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION,
+                Math.round(ev + evBias).coerceIn(c.evMin, c.evMax)
+            )
             runCatching {
                 b.set(
                     CaptureRequest.STATISTICS_FACE_DETECT_MODE,
@@ -566,6 +572,12 @@ class CameraController(private val ctx: Context) {
             return
         }
 
+        // HDR 包围：AE 补偿要在自动曝光下才有意义
+        if (hdr && !manual && !useRaw) {
+            captureHdr(r, s, ccm, gains, evScale, contrast, saturation, temp, tint, sharpen, lut, wantDng, onDone, onFail)
+            return
+        }
+
         var accW = 0
         var accH = 0
         var started = false
@@ -608,6 +620,64 @@ class CameraController(private val ctx: Context) {
 
         repeat(n) {
             val req = safeBuild(CameraDevice.TEMPLATE_STILL_CAPTURE, true) ?: return@repeat
+            runCatching { s.capture(req, resultCb, handler) }
+        }
+        requestPreview()
+    }
+
+    /** 三帧包围：AE 补偿 −1.5 / 0 / +1.5，按曝光适中度加权融合。 */
+    private fun captureHdr(
+        r: ImageReader, s: CameraCaptureSession,
+        ccm: FloatArray, gains: FloatArray, evScale: Float, contrast: Float, saturation: Float,
+        temp: Float, tint: Float, sharpen: Float, lut: FloatArray?, wantDng: Boolean,
+        onDone: (String) -> Unit, onFail: (String) -> Unit
+    ) {
+        val biases = floatArrayOf(-1.5f, 0f, 1.5f)
+        var accW = 0
+        var accH = 0
+        var started = false
+        var got = 0
+        runCatching {
+            r.setOnImageAvailableListener({ ir ->
+                val img = runCatching { ir.acquireNextImage() }.getOrNull()
+                if (img != null) {
+                    val f = copyFrame(img)
+                    img.close()
+                    if (f != null) {
+                        if (!started) {
+                            accW = f.w; accH = f.h
+                            Native.hdrBegin(f.w, f.h)
+                            started = true
+                        }
+                        // 补偿 +1.5EV 的帧更亮，融合前按 2^-1.5 归一
+                        val bias = biases.getOrElse(got) { 0f }
+                        val gain = Math.pow(2.0, -bias.toDouble()).toFloat()
+                        Native.hdrAdd(f.y, f.u, f.v, f.w, f.h, f.yStride, f.uStride, f.uPixel, gain)
+                        got++
+                    }
+                }
+                if (got >= biases.size) {
+                    ir.setOnImageAvailableListener(null, null)
+                    io.execute {
+                        try {
+                            if (!started) { onFail("HDR 未取到帧"); return@execute }
+                            val out = directBuffer(accW * accH * 4)
+                            val ok = Native.hdrFinish(
+                                out, gains, ccm, evScale, contrast, saturation, temp, tint,
+                                sharpen, lut, wantDng
+                            )
+                            if (!ok) { onFail("HDR 融合失败"); return@execute }
+                            saveRgba(out, accW, accH, wantDng, ccm, gains, onDone, onFail)
+                        } catch (t: Throwable) {
+                            onFail("HDR 异常：${t.message}")
+                        }
+                    }
+                }
+            }, handler)
+        }.onFailure { onFail("HDR 监听注册失败：${it.message}"); return }
+
+        biases.forEach { bias ->
+            val req = safeBuild(CameraDevice.TEMPLATE_STILL_CAPTURE, true, bias) ?: return@forEach
             runCatching { s.capture(req, resultCb, handler) }
         }
         requestPreview()

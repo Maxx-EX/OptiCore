@@ -48,6 +48,22 @@ object Native {
         yStride: Int, uvStride: Int, uvPixelStride: Int
     )
 
+    external fun hdrBegin(width: Int, height: Int)
+
+    external fun hdrAdd(
+        y: ByteBuffer, u: ByteBuffer, v: ByteBuffer,
+        width: Int, height: Int,
+        yStride: Int, uvStride: Int, uvPixelStride: Int, gain: Float
+    )
+
+    external fun hdrFinish(
+        out: ByteBuffer,
+        gains: FloatArray, ccm: FloatArray,
+        exposure: Float, contrast: Float, saturation: Float,
+        temp: Float, tint: Float, sharpen: Float,
+        lut: FloatArray?, keepLinear: Boolean
+    ): Boolean
+
     external fun stackFinish(
         out: ByteBuffer,
         gains: FloatArray, ccm: FloatArray,

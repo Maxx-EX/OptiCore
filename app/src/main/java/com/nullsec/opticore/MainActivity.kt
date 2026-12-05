@@ -761,7 +761,28 @@ class MainActivity : Activity() {
         listOf(1, 3, 5).forEach { n ->
             frameRow.addView(toggle("${n}F", frames == n) { frames = n })
         }
+        val hdrOn = controller?.hdr == true
+        val hdrBtn = toggle("HDR 包围", hdrOn) {
+            val c = controller ?: return@toggle
+            c.hdr = !c.hdr
+            if (c.hdr && frames < 3) frames = 3
+            panel.removeAllViews()
+            buildPanel()
+            wrapPanelRows()
+            panel.requestLayout()
+            toast(if (c.hdr) "HDR 包围：−1.5 / 0 / +1.5 EV 三帧融合" else "HDR 包围已关闭")
+        }
+        frameRow.addView(hdrBtn)
         panel.addView(frameRow)
+        if (hdrOn) {
+            val hdrHint = TextView(this).apply {
+                text = "逆光、窗边、灯下场景开启；拍摄瞬间手别动，三帧要叠在一起。"
+                setTextColor(0xFF8A9490.toInt())
+                textSize = 10f
+                setPadding(dp(16), dp(2), 0, 0)
+            }
+            panel.addView(hdrHint)
+        }
 
         panel.addView(sectionTitle("取景辅助"))
         val auxRow = row()

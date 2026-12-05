@@ -194,4 +194,39 @@ Java_com_nullsec_opticore_core_Native_stackFinish(
     return ok ? JNI_TRUE : JNI_FALSE;
 }
 
+JNIEXPORT void JNICALL
+Java_com_nullsec_opticore_core_Native_hdrBegin(JNIEnv *, jobject, jint w, jint h) {
+    oc::hdr_begin(w, h);
+}
+
+JNIEXPORT void JNICALL
+Java_com_nullsec_opticore_core_Native_hdrAdd(
+        JNIEnv *env, jobject, jobject yBuf, jobject uBuf, jobject vBuf,
+        jint w, jint h, jint yStride, jint uvStride, jint uvPixelStride, jfloat gain) {
+    auto *Y = (const uint8_t *) env->GetDirectBufferAddress(yBuf);
+    auto *U = (const uint8_t *) env->GetDirectBufferAddress(uBuf);
+    auto *V = (const uint8_t *) env->GetDirectBufferAddress(vBuf);
+    if (!Y || !U || !V) return;
+    oc::hdr_add(Y, U, V, w, h, yStride, uvStride, uvPixelStride, gain);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_nullsec_opticore_core_Native_hdrFinish(
+        JNIEnv *env, jobject, jobject outBuf,
+        jfloatArray gains, jfloatArray ccm,
+        jfloat exposure, jfloat contrast, jfloat saturation,
+        jfloat temp, jfloat tint, jfloat sharpen,
+        jfloatArray lut, jboolean keepLinear) {
+    auto *out = (uint8_t *) env->GetDirectBufferAddress(outBuf);
+    if (!out) return JNI_FALSE;
+    oc::OcTail t{};
+    int lutSize = 0;
+    float *lutBuf = nullptr;
+    fill_tail(t, env, gains, ccm, exposure, contrast, saturation, temp, tint, sharpen,
+              lut, &lutSize, &lutBuf);
+    bool ok = oc::hdr_finish(out, t, keepLinear == JNI_TRUE);
+    if (lutBuf) env->ReleaseFloatArrayElements(lut, lutBuf, JNI_ABORT);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
 } // extern "C"
