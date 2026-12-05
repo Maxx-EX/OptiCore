@@ -157,7 +157,7 @@ class CameraController(private val ctx: Context) {
 
     /** 取景卡死时的兜底：重建一次预览会话。 */
     fun nudge() {
-        if (recording) return
+        if (recording || !canOpen) return
         val now = System.currentTimeMillis()
         if (now - lastNudgeAt < 5000) return
         lastNudgeAt = now
@@ -176,6 +176,7 @@ class CameraController(private val ctx: Context) {
 
     private fun open(preview: Surface) {
         if (device != null) return
+        if (!canOpen) return
         val c = runCatching { Capabilities.probe(ctx, cameraId) }.getOrNull()
         if (c == null) { callback?.onError("读取相机特性失败"); return }
         caps = c
@@ -204,7 +205,7 @@ class CameraController(private val ctx: Context) {
                     sessionBuilding = false
                     callback?.onError("相机异常（$error），正在恢复")
                     handler?.postDelayed({
-                        if (device == null) previewSurface?.let { open(it) }
+                        if (device == null && canOpen) previewSurface?.let { open(it) }
                     }, 800)
                 }
             }, handler)
@@ -214,6 +215,9 @@ class CameraController(private val ctx: Context) {
     }
 
     private var sessionBuilding = false
+
+    /** 前台才允许开/重开相机：后台 openCamera 会直接 CAMERA_DISABLED。 */
+    @Volatile var canOpen = true
     private var lastNudgeAt = 0L
 
     private fun createSession(preview: Surface) {

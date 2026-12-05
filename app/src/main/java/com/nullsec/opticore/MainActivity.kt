@@ -75,7 +75,7 @@ class MainActivity : Activity() {
     private var chipsBar: LinearLayout? = null
     private var manualMode = false
 
-    private enum class Mode(val label: String) { STD("标准"), PRO("专业"), VID("录像") }
+    private enum class Mode(val label: String) { STD("标准"), PRO("专业"), PORTRAIT("人像"), VID("录像") }
     private var mode = Mode.STD
     private lateinit var modeBar: LinearLayout
     private lateinit var chipsRow: HorizontalScrollView
@@ -95,6 +95,11 @@ class MainActivity : Activity() {
     private lateinit var flashBtn: FlashIcon
     private lateinit var gearBtn: GearIcon
     private lateinit var topDock: LinearLayout
+    private lateinit var portraitRow: LinearLayout
+    private lateinit var beautyChip: TextView
+    private lateinit var skinChip: TextView
+    private lateinit var softChip: TextView
+    private lateinit var vigChip: TextView
     private lateinit var flipBtn: FlipIcon
     private var flash = 0
     private var compact = false
@@ -107,6 +112,10 @@ class MainActivity : Activity() {
     private var stillTemp = 0f
     private var photoRot = 0
     private var falseColor = false
+    private var beauty = 0.4f
+    private var skinWarm = 0.35f
+    private var softGlow = 0.2f
+    private var vig = 0.18f
     private var zebraTh = 0.95f
 
     /**
@@ -116,7 +125,7 @@ class MainActivity : Activity() {
      */
     private fun onSceneSample(v: Float) {
         sceneSkin = sceneSkin * 0.82f + v * 0.18f
-        if (!adaptive || manualMode) return
+        if (!adaptive || manualMode || mode == Mode.PORTRAIT) return
         val human = sceneSkin > 0.10f
         val sat = if (human) 0.97f else 1.10f
         val con = if (human) -0.03f else 0.05f
@@ -361,6 +370,52 @@ class MainActivity : Activity() {
         zoomRow.addView(timerChip)
         deck.addView(zoomRow, LinearLayout.LayoutParams(-1, -2))
 
+        portraitRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(dp(14), dp(2), dp(14), dp(2))
+            visibility = View.GONE
+        }
+        deck.addView(portraitRow, LinearLayout.LayoutParams(-1, -2))
+        beautyChip = chip("") {
+            beauty = when {
+                beauty < 0.05f -> 0.35f
+                beauty < 0.45f -> 0.7f
+                beauty < 0.85f -> 1f
+                else -> 0f
+            }
+            paintPortrait(); applyLook()
+        }
+        portraitRow.addView(beautyChip, LinearLayout.LayoutParams(-2, -2))
+        skinChip = chip("") {
+            skinWarm = when {
+                skinWarm < -0.1f -> 0f
+                skinWarm < 0.2f -> 0.6f
+                else -> -0.5f
+            }
+            paintPortrait(); applyLook()
+        }
+        portraitRow.addView(skinChip, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+        softChip = chip("") {
+            softGlow = when {
+                softGlow < 0.1f -> 0.3f
+                softGlow < 0.5f -> 0.65f
+                else -> 0f
+            }
+            paintPortrait(); applyLook()
+        }
+        portraitRow.addView(softChip, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+        vigChip = chip("") {
+            vig = when {
+                vig < 0.1f -> 0.2f
+                vig < 0.35f -> 0.45f
+                else -> 0f
+            }
+            paintPortrait(); applyLook()
+        }
+        portraitRow.addView(vigChip, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+        paintPortrait()
+
         modeBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -562,6 +617,10 @@ class MainActivity : Activity() {
                     append(" · 1/").append(Math.round(1e9 / ns)).append("s · ").append(deg).append("°")
                 }
                 if (controller?.recording == true) append(" · REC")
+                return@buildString
+            }
+            if (mode == Mode.PORTRAIT) {
+                append(c.lensLabel).append(" · PORTRAIT · 美化").append(Math.round(beauty * 100)).append("%")
                 return@buildString
             }
             append(c.lensLabel).append(" · ").append(if (rawMode) "RAW16" else "YUV")
@@ -857,6 +916,7 @@ class MainActivity : Activity() {
         mode = m
         styleModeBar()
         chipsRow.visibility = if (m == Mode.PRO) View.VISIBLE else View.GONE
+        portraitRow.visibility = if (m == Mode.PORTRAIT) View.VISIBLE else View.GONE
         hist.visibility = if (m == Mode.PRO && !compact) View.VISIBLE else View.GONE
         timer.visibility = if (m == Mode.VID) View.VISIBLE else View.GONE
         arc.visibility = if (m == Mode.PRO && arcOpen && !compact) View.VISIBLE else View.GONE
@@ -864,6 +924,7 @@ class MainActivity : Activity() {
         shutterBtn.recording = false
         shutterBtn.invalidate()
         if (m == Mode.VID) timer.text = "00:00"
+        applyLook()
         if (m != Mode.PRO) {
             manualMode = false
             afLock = false
@@ -872,6 +933,47 @@ class MainActivity : Activity() {
             pushToController()
         }
         refreshStatus()
+    }
+
+    private fun paintPortrait() {
+        beautyChip.text = "美化 " + Math.round(beauty * 100) + "%"
+        skinChip.text = when {
+            skinWarm < -0.1f -> "肤色 冷"
+            skinWarm < 0.2f -> "肤色 中性"
+            else -> "肤色 暖"
+        }
+        softChip.text = "柔光 " + Math.round(softGlow * 100) + "%"
+        vigChip.text = "暗角 " + Math.round(vig * 100) + "%"
+        paintToggle(beautyChip, beauty > 0.05f)
+        paintToggle(softChip, softGlow > 0.05f)
+        paintToggle(vigChip, vig > 0.05f)
+        paintToggle(skinChip, true)
+    }
+
+    /** 按模式把整组外观参数下发到取景，成片读同一组值，做到所见即所得。 */
+    private fun applyLook() {
+        when (mode) {
+            Mode.PORTRAIT -> {
+                preview.beauty = beauty
+                preview.skinWarm = skinWarm
+                preview.softGlow = softGlow
+                preview.vignette = vig
+                preview.saturation = 1.02f + 0.03f * skinWarm
+                preview.contrast = -0.02f
+                preview.temp = 0.02f + 0.03f * skinWarm
+                preview.clarity = 0.02f
+            }
+            else -> {
+                preview.beauty = 0f
+                preview.softGlow = 0f
+                preview.vignette = 0f
+                preview.skinWarm = 0f
+                preview.saturation = stillSat
+                preview.contrast = stillCon
+                preview.temp = stillTemp
+                preview.clarity = if (adaptive && !manualMode) (if (sceneSkin > 0.10f) 0.02f else 0.12f) else 0f
+            }
+        }
     }
 
     private fun styleModeBar() {
@@ -1144,7 +1246,9 @@ class MainActivity : Activity() {
         val c = controller ?: return
         val evScale = 2.0.pow((ev * 0.12).toDouble()).toFloat()
         c.shoot(
-            frames, evScale, stillCon, stillSat, stillTemp, 0f, 0.55f,
+            frames, evScale,
+            preview.contrast, preview.saturation, preview.temp, 0f,
+            if (mode == Mode.PORTRAIT) 0.35f else 0.55f,
             customLut ?: Presets.lutFor(presetId), wantDng,
             { msg -> ui.post { toast(msg); refreshThumb() } },
             { err -> ui.post { toast(err) } }
@@ -1323,6 +1427,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        controller?.canOpen = true
         overlay.onResume()
         ui.removeCallbacks(stallWatch)
         ui.postDelayed(stallWatch, 2500)
@@ -1330,6 +1435,7 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        controller?.canOpen = false
         ui.removeCallbacks(stallWatch)
         overlay.onPause()
         ui.removeCallbacks(recTick)

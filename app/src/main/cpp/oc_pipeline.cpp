@@ -342,8 +342,15 @@ namespace oc {
                     float blur = (luma[i - w - 1] + luma[i - w] + luma[i - w + 1] +
                                   luma[i - 1] + luma[i] + luma[i + 1] +
                                   luma[i + w - 1] + luma[i + w] + luma[i + w + 1]) * (1.f / 9.f);
-                    float detail = (luma[i] - blur) * amt;
-                                        int dr = (int) (detail * 255.f);
+                    // 噪声门限 + 幅度钳制：3x3 高频里低于门限的部分当作传感器噪声，
+                    // 不放大；超过 0.12 的当作真边缘，也不无限加强。这样暗部不会出颗粒。
+                    float hp = luma[i] - blur;
+                    float a = fabsf(hp) - 0.0032f;
+                    if (a < 0.f) a = 0.f;
+                    float detail = copysignf(a, hp) * amt;
+                    if (detail > 0.11f) detail = 0.11f;
+                    if (detail < -0.11f) detail = -0.11f;
+                    int dr = (int) (detail * 255.f);
                     tmp[i] = luma[i];
                     uint8_t *p = rgba + ((size_t) y * w + x) * 4;
                     int rr = p[0] + dr, gg = p[1] + dr, bb = p[2] + dr;

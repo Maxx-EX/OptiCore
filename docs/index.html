@@ -205,12 +205,12 @@ footer{border-top:1px solid var(--line);padding:44px 0 60px}
       OpenGL ES 3.1 负责每一帧的颜色——没有套壳，没有第三方滤镜库。
     </p>
     <div class="cta reveal">
-      <a class="btn btn-p" href="#download">下载 APK <small>v1.3.2</small></a>
+      <a class="btn btn-p" href="#download">下载 APK <small>v1.4.0</small></a>
       <a class="btn btn-g" href="https://github.com/Maxx-EX/OptiCore" target="_blank" rel="noopener">查看源码</a>
     </div>
 
     <div class="spec-strip reveal">
-      <div><span>VERSION</span><b>1.3.2</b></div>
+      <div><span>VERSION</span><b>1.4.0</b></div>
       <div><span>PLATFORM</span><b>Android 10+</b></div>
       <div><span>ABI</span><b>arm64 / armv7</b></div>
       <div><span>LICENSE</span><b>Apache-2.0</b></div>
@@ -240,39 +240,39 @@ footer{border-top:1px solid var(--line);padding:44px 0 60px}
     <div class="grid3 reveal">
       <div class="card">
         <div class="n">01</div>
-        <h3>三模式切换</h3>
-        <p>标准 / 专业 / 录像，一键切换。专业模式给全量曝光、白平衡、对焦参数，标准模式什么都不用管。</p>
-        <span class="k">STD · PRO · VIDEO</span>
+        <h3>三模式 + 人像页</h3>
+        <p>标准 / 专业 / 人像 / 录像。人像页给磨皮、肤色暖度、柔光、暗角四个独立档位，所见即所得。</p>
+        <span class="k">STD · PRO · PORTRAIT · VIDEO</span>
       </div>
       <div class="card">
         <div class="n">02</div>
         <h3>录像直通滤镜</h3>
-        <p>GL 侧 tee 把调色后的帧直接推给编码器，滤镜、变焦、曝光全部进片，不是录完再转一遍。</p>
+        <p>GL 侧 tee 把调色后的帧直接推给编码器，滤镜、变焦、曝光全部进片；成片可在应用内 0.5×–2× 回放。</p>
         <span class="k">GL TEE → MediaRecorder</span>
       </div>
       <div class="card">
         <div class="n">03</div>
-        <h3>场景自适应引擎</h3>
-        <p>统计肤色像素占比，人像档保肤色、降饱和，物体档提鲜、叠亮度局部对比。自研，不走现成曲线。</p>
-        <span class="k">SKIN-RATIO ADAPTIVE</span>
+        <h3>人像磨皮（自研）</h3>
+        <p>肤色掩膜 + 平坦度判定：只压低频亮度差，五官发丝边缘整段保留，磨完不是塑料脸。</p>
+        <span class="k">SKIN MASK · EDGE KEEP</span>
       </div>
       <div class="card">
         <div class="n">04</div>
-        <h3>专业取景辅助</h3>
-        <p>三分线、水平仪、峰值对焦、斑马纹、假色曝光、RGB 直方图，该看的都能看见。</p>
-        <span class="k">PEAKING · ZEBRA · FALSE</span>
+        <h3>场景自适应</h3>
+        <p>统计肤色像素占比，人像保肤色、物体提鲜；局部对比只补真边缘，两端收敛抑光晕。</p>
+        <span class="k">SKIN-RATIO ADAPTIVE</span>
       </div>
       <div class="card">
         <div class="n">05</div>
-        <h3>RAW / DNG 直出</h3>
-        <p>RAW16 通路 + 自写 DNG 封装，ColorMatrix 与 AsShotNeutral 按实测增益写，不伪造 CFA。</p>
-        <span class="k">RAW16 · DNG 1.4</span>
+        <h3>专业取景辅助</h3>
+        <p>三分线、水平仪、峰值对焦、斑马纹、假色曝光、RGB 直方图、白平衡预设与快门角读数。</p>
+        <span class="k">PEAKING · ZEBRA · FALSE</span>
       </div>
       <div class="card">
         <div class="n">06</div>
-        <h3>内置回放</h3>
-        <p>点缩略图直接看，0.5× / 1× / 1.5× / 2× 倍速，按比例居中不拉伸，不用跳第三方相册。</p>
-        <span class="k">0.5× — 2×</span>
+        <h3>RAW / DNG 直出</h3>
+        <p>RAW16 通路 + 自写 DNG 封装，ColorMatrix 与 AsShotNeutral 按实测增益写；成片锐化带噪声门限。</p>
+        <span class="k">RAW16 · DNG 1.4</span>
       </div>
     </div>
   </div>
@@ -337,11 +337,11 @@ footer{border-top:1px solid var(--line);padding:44px 0 60px}
     <p class="sub reveal">debug 签名，可直接侧载。首次启动需要相机与麦克风权限，拒绝麦克风只影响录像声音。</p>
 
     <div class="dlbox reveal">
-      <h3>OptiCore 1.3.2</h3>
+      <h3>OptiCore 1.4.0</h3>
       <div class="meta">APK · 3.1 MB · arm64-v8a + armeabi-v7a · 2026-12-05</div>
       <div class="dlrow">
-        <a class="btn btn-p" href="https://aka.doubaocdn.com/s/IeU5ayFvRA">下载 APK</a>
-        <a class="btn btn-g" href="https://aka.doubaocdn.com/s/gBuUCdJVuF">源码包</a>
+        <a class="btn btn-p" href="https://aka.doubaocdn.com/s/mzKFcAFxef">下载 APK</a>
+        <a class="btn btn-g" href="https://aka.doubaocdn.com/s/JL9EHCT7dM">源码包</a>
         <a class="btn btn-g" href="https://github.com/Maxx-EX/OptiCore" target="_blank" rel="noopener">GitHub</a>
       </div>
       <p class="note">
@@ -357,6 +357,16 @@ footer{border-top:1px solid var(--line);padding:44px 0 60px}
     <div class="slabel reveal">05 — CHANGELOG</div>
     <h2 class="reveal">更新日志</h2>
     <div class="timeline reveal">
+      <div class="ver">
+        <div class="vh"><span class="v">1.4.0</span><span class="d">2026-12-05</span></div>
+        <ul>
+          <li>新增人像模式页：磨皮 / 肤色暖度 / 柔光 / 暗角四档独立可调</li>
+          <li>磨皮走肤色掩膜 + 平坦度判定，边缘不糊；肤色单独走暖调，背景不泛黄</li>
+          <li>取景加入高光肩部滚降，天空与灯不再硬切；局部对比按中间调加权，抑制光晕</li>
+          <li>成片锐化加噪声门限与幅度钳制，暗部不再出颗粒</li>
+          <li>修复 LUT 被初始化清空导致「滤镜不生效」；后台不再尝试开相机（CAMERA_DISABLED）</li>
+        </ul>
+      </div>
       <div class="ver">
         <div class="vh"><span class="v">1.3.2</span><span class="d">2026-12-05</span></div>
         <ul>

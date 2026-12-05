@@ -53,6 +53,15 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
     @Volatile var peaking = false
     @Volatile var zebra = false
     @Volatile var falseColor = false
+
+    /** 人像：磨皮强度 0..1 */
+    @Volatile var beauty = 0f
+    /** 人像：肤色暖度 −1..1 */
+    @Volatile var skinWarm = 0f
+    /** 人像：高光柔光 0..1 */
+    @Volatile var softGlow = 0f
+    /** 暗角 0..1 */
+    @Volatile var vignette = 0f
     @Volatile var zebraThreshold = 0.92f
     @Volatile var mirror = false
     /** 与相机裁剪倍率一致的预览放大。 */
@@ -60,7 +69,12 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
     /** 相对 SurfaceTexture 自带变换的额外旋转，用于横屏补偿。 */
     @Volatile var extraRot = 0
 
-    fun setLut(lut: FloatArray?) = queueEvent { renderer.uploadLut(lut) }
+    fun setLut(lut: FloatArray?) {
+        lastLut = lut
+        queueEvent { renderer.uploadLut(lut) }
+    }
+
+    @Volatile private var lastLut: FloatArray? = null
 
     /** 把调色后的帧同时送进 MediaRecorder 的输入面，实现录像带滤镜。 */
     fun attachRecorder(surface: Surface, w: Int, h: Int, done: (Boolean) -> Unit) {
@@ -120,6 +134,10 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
         private var uTemp = -1
         private var uClarity = -1
         private var uFalse = -1
+        private var uBeauty = -1
+        private var uSkinWarm = -1
+        private var uSoft = -1
+        private var uVig = -1
         private var uTint = -1
         private var uPeaking = -1
         private var uZebra = -1
@@ -248,7 +266,9 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
             }
 
             buildHistFbo()
-            uploadLut(null)
+            // 关键：不能在这里清 LUT。启动顺序是 boot() 先设预设、GL 面后创建，
+            // 之前这里一句 uploadLut(null) 把滤镜全清了，看起来就是"滤镜没实现"。
+            uploadLut(lastLut)
 
             post { listener?.onSurfaceReady(cameraSurface!!) }
         }
@@ -264,6 +284,10 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
             uTemp = GLES30.glGetUniformLocation(program, "uTemp")
             uClarity = GLES30.glGetUniformLocation(program, "uClarity")
             uFalse = GLES30.glGetUniformLocation(program, "uFalse")
+            uBeauty = GLES30.glGetUniformLocation(program, "uBeauty")
+            uSkinWarm = GLES30.glGetUniformLocation(program, "uSkinWarm")
+            uSoft = GLES30.glGetUniformLocation(program, "uSoft")
+            uVig = GLES30.glGetUniformLocation(program, "uVig")
             uTint = GLES30.glGetUniformLocation(program, "uTint")
             uPeaking = GLES30.glGetUniformLocation(program, "uPeaking")
             uZebra = GLES30.glGetUniformLocation(program, "uZebra")
@@ -421,6 +445,10 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
             GLES30.glUniform1f(uTemp, temp)
             GLES30.glUniform1f(uClarity, clarity)
             GLES30.glUniform1f(uFalse, if (falseColor) 1f else 0f)
+            GLES30.glUniform1f(uBeauty, beauty)
+            GLES30.glUniform1f(uSkinWarm, skinWarm)
+            GLES30.glUniform1f(uSoft, softGlow)
+            GLES30.glUniform1f(uVig, vignette)
             GLES30.glUniform1f(uTint, tint)
             GLES30.glUniform2f(uTexel, 1f / size.width, 1f / size.height)
             GLES30.glUniform1f(uFlip, if (mirror) 1f else 0f)
@@ -522,22 +550,57 @@ uniform float uExposure, uContrast, uSat, uTemp, uTint;
 uniform float uPeaking, uZebra, uZebraTh, uLutOn;
 uniform float uClarity;
 uniform float uFalse;
+uniform float uBeauty, uSkinWarm, uSoft, uVig;
 uniform vec2 uTexel;
 uniform float uFlip;
 in vec2 vUv;
 out vec4 fragColor;
 float luma(vec3 c){ return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+float skinMask(vec3 c){
+    // 和 CPU 侧统计同口径：Cb/Cr 双阈值判肤色
+    float y  = luma(c);
+    float cb = -0.168736*c.r - 0.331264*c.g + 0.5*c.b + 0.5;
+    float cr =  0.5*c.r - 0.418688*c.g - 0.081312*c.b + 0.5;
+    return (y > 0.12 && cb > 0.29 && cb < 0.51 && cr > 0.51 && cr < 0.69) ? 1.0 : 0.0;
+}
 void main(){
     vec2 uv = vUv;
     if (uFlip > 0.5) uv.x = 1.0 - uv.x;
-    vec3 c = texture(uTex, uv).rgb * uExposure;
+    vec3 raw = texture(uTex, uv).rgb;
+    vec3 c = raw * uExposure;
+
+    // 人像磨皮：邻域只借"低频"，高频（五官、发丝）整段保留，所以不会糊成塑料
+    float beautyDelta = 0.0;
+    float skin = 0.0;
+    if (uBeauty > 0.001) {
+        vec2 e = uTexel * 1.7;
+        float yr = luma(c);
+        float yn = (luma(texture(uTex, uv + vec2(e.x, 0.0)).rgb)
+                  + luma(texture(uTex, uv - vec2(e.x, 0.0)).rgb)
+                  + luma(texture(uTex, uv + vec2(0.0, e.y)).rgb)
+                  + luma(texture(uTex, uv - vec2(0.0, e.y)).rgb)) * 0.25 * uExposure;
+        float d = abs(yr - yn);
+        float flatness = 1.0 - smoothstep(0.018, 0.105, d);
+        beautyDelta = (yn - yr) * flatness * uBeauty;
+    }
+
     c = (c - 0.5) * (1.0 + uContrast) + 0.5;
     float y = luma(c);
     c = mix(vec3(y), c, uSat);
     c.r *= 1.0 + 0.15 * uTemp;
     c.b *= 1.0 - 0.15 * uTemp;
     c.g *= 1.0 + 0.10 * uTint;
-    // 局部对比：拿邻域四点的亮度做低频，只在真边缘上补高频，色度不动，所以不会出彩边
+
+    if (uBeauty > 0.001) {
+        skin = skinMask(c);
+        c += vec3(beautyDelta) * skin;
+        // 肤色单独走暖调，背景不动，避免整张泛黄
+        c.r += 0.05 * uSkinWarm * skin;
+        c.b -= 0.04 * uSkinWarm * skin;
+        c *= 1.0 + 0.02 * skin * uBeauty;
+    }
+
+    // 局部对比：只补真边缘，且按中间调加权，暗部与高光两端收着，抑制光晕
     if (uClarity > 0.001) {
         float l0 = luma(c);
         float lo = (luma(texture(uTex, uv + vec2(uTexel.x, 0.0)).rgb)
@@ -545,13 +608,26 @@ void main(){
                   + luma(texture(uTex, uv + vec2(0.0, uTexel.y)).rgb)
                   + luma(texture(uTex, uv - vec2(0.0, uTexel.y)).rgb)) * 0.25;
         float hp = l0 - lo;
-        float w = smoothstep(0.015, 0.18, abs(hp));
-        float add = hp * w * uClarity * 2.2 * (1.0 - clamp(l0, 0.0, 1.0));
+        float w = smoothstep(0.02, 0.20, abs(hp));
+        float mid = 1.0 - abs(l0 * 2.0 - 1.0);
+        float add = clamp(hp * w * uClarity * 1.6, -0.05, 0.05) * (0.35 + 0.65 * mid);
         c += vec3(add);
     }
+
+    // 高光肩部：只压 0.72 以上，滚降而不是硬切，天空和灯不会再糊成一块白
+    vec3 sh = max(c - 0.72, 0.0);
+    c = min(c, 0.72) + sh / (1.0 + sh * 1.7);
+
+    if (uSoft > 0.001) {
+        c += uSoft * smoothstep(0.72, 1.0, luma(c)) * 0.12;
+    }
+    if (uVig > 0.001) {
+        float r = distance(uv, vec2(0.5));
+        c *= 1.0 - uVig * smoothstep(0.42, 0.95, r) * 0.85;
+    }
+
     c = clamp(c, 0.0, 1.0);
     if (uLutOn > 0.5) c = texture(uLut, c).rgb;
-    // 假色：按亮度分区上色，用来判断曝光落点（18% 灰 = 绿）
     if (uFalse > 0.5) {
         float L = luma(c);
         if (L < 0.05) c = vec3(0.35, 0.0, 0.55);
@@ -571,8 +647,8 @@ void main(){
         if (g > 0.06) c = mix(c, vec3(1.0, 0.12, 0.12), clamp((g - 0.06) * 7.0, 0.0, 1.0));
     }
     if (uZebra > 0.5 && luma(c) > uZebraTh) {
-        float s = step(0.5, fract(gl_FragCoord.y * 0.125));
-        c = mix(c, vec3(1.0), s * 0.9);
+        float sz = step(0.5, fract(gl_FragCoord.y * 0.125));
+        c = mix(c, vec3(1.0), sz * 0.9);
     }
     fragColor = vec4(c, 1.0);
 }
