@@ -567,6 +567,17 @@ uniform float uFlip;
 in vec2 vUv;
 out vec4 fragColor;
 float luma(vec3 c){ return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+// 线性化前的近似 YCbCr：只拿来算色度差，不参与最终取色
+vec3 toYcc(vec3 c){
+    float y = luma(c);
+    return vec3(y, (c.b - y) / 1.8556, (c.r - y) / 1.5748);
+}
+vec3 fromYcc(vec3 v){
+    float r = v.x + 1.5748 * v.z;
+    float b = v.x + 1.8556 * v.y;
+    float g = (v.x - 0.2126 * r - 0.0722 * b) / 0.7152;
+    return vec3(r, g, b);
+}
 float skinMask(vec3 c){
     // 和 CPU 侧统计同口径：Cb/Cr 双阈值判肤色
     float y  = luma(c);
@@ -578,6 +589,22 @@ void main(){
     vec2 uv = vUv;
     if (uFlip > 0.5) uv.x = 1.0 - uv.x;
     vec3 raw = texture(uTex, uv).rgb;
+
+    // 实时色度抑制：四邻域平均只动 Cb/Cr，亮度原样，锐度不掉。
+    // 亮度差大的邻居被 gate 压掉，彩色边缘不会被抹灰。
+    if (uDenoise > 0.001) {
+        vec3 c0 = toYcc(raw);
+        vec2 e = uTexel * 1.4;
+        vec3 s = toYcc(texture(uTex, uv + vec2( e.x, 0.0)).rgb)
+               + toYcc(texture(uTex, uv + vec2(-e.x, 0.0)).rgb)
+               + toYcc(texture(uTex, uv + vec2(0.0,  e.y)).rgb)
+               + toYcc(texture(uTex, uv + vec2(0.0, -e.y)).rgb);
+        s *= 0.25;
+        float gate = 1.0 - smoothstep(0.06, 0.22, abs(c0.x - s.x));
+        float k = clamp(uDenoise * gate, 0.0, 0.85);
+        raw = fromYcc(vec3(c0.x, mix(c0.y, s.y, k), mix(c0.z, s.z, k)));
+    }
+
     vec3 c = raw * uExposure;
 
     // 人像磨皮：邻域只借"低频"，高频（五官、发丝）整段保留，所以不会糊成塑料

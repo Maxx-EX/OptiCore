@@ -1076,6 +1076,8 @@ class MainActivity : Activity() {
     private fun applyLook() {
         controller?.denoise = denoise
         controller?.shadow = shadow
+        // 取景也跑同一套色度抑制，取景与成片观感才一致；录像走同一着色器，自动带上
+        preview.denoise = denoise
         preview.denoise = denoise
         when (mode) {
             Mode.PORTRAIT -> {
@@ -1136,6 +1138,7 @@ class MainActivity : Activity() {
             ui.removeCallbacks(recTick)
             preview.detachRecorderSync()
             val f = c.stopRecording()
+            applyLook()      // 4K 录像时临时关掉的实时降噪要还回去
             shutterBtn.recording = false
             shutterBtn.invalidate()
             timer.text = "00:00"
@@ -1156,6 +1159,8 @@ class MainActivity : Activity() {
             return
         }
         val rs = c.currentRecordSize()
+        // 4K 时同一帧要渲染预览 + 录像两个面，四邻域采样在 G57 上会吃掉太多帧时间
+        if (rs.width >= 3000) preview.denoise = 0f
         preview.attachRecorder(surf, rs.width, rs.height) { ok ->
             if (!ok) {
                 toast("滤镜通道建立失败，本次不录像")
