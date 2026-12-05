@@ -783,7 +783,10 @@ class MainActivity : Activity() {
         listOf(1, 3, 5, 8).forEach { n ->
             frameRow.addView(toggle(if (n == 8) "夜景 8F" else "${n}F", frames == n) {
                 frames = n
-                if (n == 8) toast("夜景：8 帧合成，约 4 秒，手别动")
+                if (n == 8) toast(
+                    if (controller?.hdr == true) "夜景 + HDR：8 帧三档曝光轮转，约 4 秒"
+                    else "夜景：8 帧合成，约 4 秒，手别动"
+                )
             })
         }
         val hdrOn = controller?.hdr == true
@@ -801,7 +804,7 @@ class MainActivity : Activity() {
         panel.addView(frameRow)
         if (hdrOn) {
             val hdrHint = TextView(this).apply {
-                text = "逆光、窗边、灯下场景开启；拍摄瞬间手别动，三帧要叠在一起。"
+                text = "逆光、窗边、灯下开启。帧数 ≥3 时按 −1.5 / 0 / +1.5 循环分组，同曝光帧互相压噪；拍摄瞬间手别动。"
                 setTextColor(0xFF8A9490.toInt())
                 textSize = 10f
                 setPadding(dp(16), dp(2), 0, 0)

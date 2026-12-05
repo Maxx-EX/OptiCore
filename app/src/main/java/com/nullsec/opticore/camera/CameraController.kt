@@ -580,9 +580,13 @@ class CameraController(private val ctx: Context) {
             return
         }
 
-        // HDR 包围：AE 补偿要在自动曝光下才有意义
+        // HDR 包围：AE 补偿要在自动曝光下才有意义。
+        // 帧数多于 3 时按 [-1.5, 0, +1.5] 循环分组，等于把"夜景连拍"和"HDR 包围"
+        // 合成一条通路：同曝光的帧互相平均压噪，不同曝光的帧互相补高光与暗部。
         if (hdr && !manual && !useRaw) {
-            captureHdr(r, s, ccm, gains, evScale, contrast, saturation, temp, tint, sharpen, lut, wantDng, onDone, onFail)
+            val biases = FloatArray(n) { i -> floatArrayOf(-1.5f, 0f, 1.5f)[i % 3] }
+            captureBracket(r, s, biases, ccm, gains, evScale, contrast, saturation, temp, tint,
+                sharpen, lut, wantDng, onDone, onFail)
             return
         }
 
@@ -637,14 +641,13 @@ class CameraController(private val ctx: Context) {
         requestPreview()
     }
 
-    /** 三帧包围：AE 补偿 −1.5 / 0 / +1.5，按曝光适中度加权融合。 */
-    private fun captureHdr(
-        r: ImageReader, s: CameraCaptureSession,
+    /** 包围曝光：每帧按 biases 里的 AE 补偿取景，按曝光适中度加权融合。 */
+    private fun captureBracket(
+        r: ImageReader, s: CameraCaptureSession, biases: FloatArray,
         ccm: FloatArray, gains: FloatArray, evScale: Float, contrast: Float, saturation: Float,
         temp: Float, tint: Float, sharpen: Float, lut: FloatArray?, wantDng: Boolean,
         onDone: (String) -> Unit, onFail: (String) -> Unit
     ) {
-        val biases = floatArrayOf(-1.5f, 0f, 1.5f)
         var accW = 0
         var accH = 0
         var started = false
@@ -652,21 +655,28 @@ class CameraController(private val ctx: Context) {
         runCatching {
             r.setOnImageAvailableListener({ ir ->
                 val img = runCatching { ir.acquireNextImage() }.getOrNull()
+                var f: Frame? = null
                 if (img != null) {
-                    val f = copyFrame(img)
+                    f = copyFrame(img)
                     img.close()
-                    if (f != null) {
-                        if (!started) {
-                            accW = f.w; accH = f.h
-                            Native.hdrBegin(f.w, f.h)
-                            started = true
-                        }
-                        // 补偿 +1.5EV 的帧更亮，融合前按 2^-1.5 归一
-                        val bias = biases.getOrElse(got) { 0f }
-                        val gain = Math.pow(2.0, -bias.toDouble()).toFloat()
-                        Native.hdrAdd(f.y, f.u, f.v, f.w, f.h, f.yStride, f.uStride, f.uPixel, gain)
-                        got++
+                }
+                val bias = biases.getOrElse(got) { 0f }
+                if (f != null) {
+                    if (!started) {
+                        accW = f.w; accH = f.h
+                        Native.hdrBegin(f.w, f.h)
+                        started = true
                     }
+                    // 补偿 +1.5EV 的帧更亮，融合前按 2^-1.5 归一
+                    val gain = Math.pow(2.0, -bias.toDouble()).toFloat()
+                    Native.hdrAdd(f.y, f.u, f.v, f.w, f.h, f.yStride, f.uStride, f.uPixel, gain)
+                }
+                // 丢帧也要往前走，否则一次拷贝失败就再也不下发下一张，整个流程挂死
+                got++
+                // 串行下发，避免一次排满超出 HAL 管线深度
+                if (got < biases.size) {
+                    val req = safeBuild(CameraDevice.TEMPLATE_STILL_CAPTURE, true, biases[got])
+                    if (req != null) runCatching { s.capture(req, resultCb, handler) }
                 }
                 if (got >= biases.size) {
                     ir.setOnImageAvailableListener(null, null)
@@ -688,10 +698,9 @@ class CameraController(private val ctx: Context) {
             }, handler)
         }.onFailure { onFail("HDR 监听注册失败：${it.message}"); return }
 
-        biases.forEach { bias ->
-            val req = safeBuild(CameraDevice.TEMPLATE_STILL_CAPTURE, true, bias) ?: return@forEach
-            runCatching { s.capture(req, resultCb, handler) }
-        }
+        val firstReq = safeBuild(CameraDevice.TEMPLATE_STILL_CAPTURE, true, biases[0])
+        if (firstReq == null) { onFail("请求构建失败"); return }
+        runCatching { s.capture(firstReq, resultCb, handler) }
         requestPreview()
     }
 
