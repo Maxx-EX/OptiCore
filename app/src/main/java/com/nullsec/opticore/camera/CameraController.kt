@@ -75,6 +75,7 @@ class CameraController(private val ctx: Context) {
         handler = Handler(handlerThread!!.looper)
     }
 
+    /** 关闭硬件句柄，但保留消息线程，便于切换到另一颗摄像头。 */
     fun stop() {
         runCatching { session?.close() }
         runCatching { device?.close() }
@@ -82,13 +83,19 @@ class CameraController(private val ctx: Context) {
         session = null
         device = null
         reader = null
+    }
+
+    fun release() {
+        stop()
         handlerThread?.quitSafely()
         handlerThread = null
+        io.shutdown()
     }
 
     fun switchTo(id: String) {
         stop()
         cameraId = id
+        stillSize = Size(0, 0)
         previewSurface?.let { open(it) }
     }
 
@@ -97,11 +104,19 @@ class CameraController(private val ctx: Context) {
         open(surface)
     }
 
+    /** 换一条预览通路（GL 失败时切到兼容 SurfaceView）。 */
+    fun rebind(surface: Surface) {
+        stop()
+        previewSurface = surface
+        open(surface)
+    }
+
     private fun open(preview: Surface) {
+        if (device != null) return
         val c = Capabilities.probe(ctx, cameraId)
         caps = c
         if (stillSize.width == 0) {
-            stillSize = if (c.hasRaw && c.rawSizes.isNotEmpty()) c.rawSizes.first()
+            stillSize = if (useRaw) (c.rawSizes.firstOrNull() ?: c.yuvSizes.first())
             else c.yuvSizes.first()
         }
         if (useRaw && !c.hasRaw) useRaw = false
@@ -133,7 +148,7 @@ class CameraController(private val ctx: Context) {
         session = null
         runCatching { reader?.close() }
         val format = if (useRaw) ImageFormat.RAW_SENSOR else ImageFormat.YUV_420_888
-        reader = ImageReader.newInstance(stillSize.width, stillSize.height, format, 3)
+        reader = ImageReader.newInstance(stillSize.width, stillSize.height, format, 6)
         val surfaces = listOf(preview, reader!!.surface)
         @Suppress("DEPRECATION")
         device?.createCaptureSession(surfaces, object : CameraCaptureSession.StateCallback() {
@@ -378,7 +393,9 @@ class CameraController(private val ctx: Context) {
     ) {
         val ccm = currentCcm()
         val gains = currentGains()
-        if (frames <= 1 || useRaw) {
+        val pixels = stillSize.width.toLong() * stillSize.height
+        val n = if (pixels > 8_000_000L) frames.coerceAtMost(3) else frames.coerceAtMost(5)
+        if (n <= 1 || useRaw) {
             capture { img, raw ->
                 processAndSave(
                     img, raw, ccm, gains, evScale, contrast, saturation, temp, tint,
@@ -390,7 +407,7 @@ class CameraController(private val ctx: Context) {
         var w = 0
         var h = 0
         var started = false
-        captureBurst(frames, { img, _ ->
+        captureBurst(n, { img, _ ->
             if (!started) {
                 w = img.width; h = img.height
                 Native.stackBegin(w, h)
@@ -427,8 +444,19 @@ class CameraController(private val ctx: Context) {
         onDone: (String) -> Unit, onFail: (String) -> Unit
     ) {
         out.position(0)
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        var bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         bmp.copyPixelsFromBuffer(out)
+
+        // 竖直锁定下，把 sensor 方向补回正立（DNG 保留原始像素排布）
+        val deg = caps?.sensorOrientation ?: 0
+        if (deg != 0) {
+            bmp = runCatching {
+                val m = android.graphics.Matrix().apply { postRotate(deg.toFloat()) }
+                val r = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, false)
+                if (r !== bmp) bmp.recycle()
+                r
+            }.getOrDefault(bmp)
+        }
 
         val jpeg = com.nullsec.opticore.core.Storage.tempFile(ctx, "jpg")
         jpeg.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 96, it) }

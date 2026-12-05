@@ -21,6 +21,8 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
@@ -85,6 +87,10 @@ class MainActivity : Activity() {
     private val ui = Handler(Looper.getMainLooper())
     private var cameraIds: List<String> = emptyList()
     private var cameraIndex = 0
+    private var glFault = false
+    private lateinit var fallback: SurfaceView
+    private var surfaceReady = false
+    private var fallbackOn = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -124,6 +130,20 @@ class MainActivity : Activity() {
         root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         preview = PreviewView(this)
         root.addView(preview, FrameLayout.LayoutParams(-1, -1))
+
+        fallback = SurfaceView(this).apply {
+            visibility = View.GONE
+            setZOrderMediaOverlay(true)
+            holder.addCallback(object : SurfaceHolder.Callback {
+                override fun surfaceCreated(h: SurfaceHolder) {
+                    if (fallbackOn) controller?.rebind(h.surface)
+                }
+
+                override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, hh: Int) = Unit
+                override fun surfaceDestroyed(h: SurfaceHolder) = Unit
+            })
+        }
+        root.addView(fallback, FrameLayout.LayoutParams(-1, -1))
 
         overlay = OverlayView(this)
         root.addView(overlay, FrameLayout.LayoutParams(-1, -1))
@@ -531,6 +551,7 @@ class MainActivity : Activity() {
         preview.previewSize = Capabilities.previewSize(this, camId)
 
         val ctl = CameraController(this)
+        ctl.cameraId = camId
         controller = ctl
         ctl.callback = object : CameraController.Callback {
             override fun onCapabilities(c: Caps) {
@@ -548,11 +569,22 @@ class MainActivity : Activity() {
 
         preview.listener = object : PreviewView.Listener {
             override fun onSurfaceReady(surface: android.view.Surface) {
+                if (fallbackOn) return   // 已降级到兼容预览，不再来回切
+                surfaceReady = true
                 ctl.attachPreview(surface)
             }
 
             override fun onHistogram(bins: IntArray) {
                 ui.post { hist.setBins(bins) }
+            }
+
+            override fun onGlError(message: String) {
+                ui.post {
+                    if (!glFault) {
+                        glFault = true
+                        status.text = "OPTI CORE\n" + message
+                    }
+                }
             }
         }
 
@@ -601,8 +633,14 @@ class MainActivity : Activity() {
         })
 
         overlay.onResume()
-        selectParam(P.EV)
         applyPreset()
+        ui.postDelayed({
+            if (!surfaceReady && !fallbackOn) {
+                fallbackOn = true
+                fallback.visibility = View.VISIBLE
+                status.text = "OPTI CORE\nGL 取景器未就绪 · 兼容预览"
+            }
+        }, 2500)
         refreshStatus()
         ctl.updateRepeating()
     }
@@ -618,7 +656,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
-        controller?.stop()
+        controller?.release()
         super.onDestroy()
     }
 
