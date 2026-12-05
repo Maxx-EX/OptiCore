@@ -337,11 +337,11 @@ footer{border-top:1px solid var(--line);padding:44px 0 60px}
     <p class="sub reveal">debug 签名，可直接侧载。首次启动需要相机与麦克风权限，拒绝麦克风只影响录像声音。</p>
 
     <div class="dlbox reveal">
-      <h3>OptiCore 1.5.4</h3>
+      <h3>OptiCore 1.5.5</h3>
       <div class="meta">APK · 3.3 MB · arm64-v8a + armeabi-v7a · 2026-12-06</div>
       <div class="dlrow">
-        <a class="btn btn-p" href="https://aka.doubaocdn.com/s/1mUbJEh2wR">下载 APK</a>
-        <a class="btn btn-g" href="https://aka.doubaocdn.com/s/f520QxyCiK">源码包</a>
+        <a class="btn btn-p" href="https://aka.doubaocdn.com/s/1yWsLR4P5w">下载 APK</a>
+        <a class="btn btn-g" href="https://aka.doubaocdn.com/s/UlWDdwNIh9">源码包</a>
         <a class="btn btn-g" href="https://github.com/Maxx-EX/OptiCore" target="_blank" rel="noopener">GitHub</a>
       </div>
       <p class="note">
@@ -357,6 +357,14 @@ footer{border-top:1px solid var(--line);padding:44px 0 60px}
     <div class="slabel reveal">05 — CHANGELOG</div>
     <h2 class="reveal">更新日志</h2>
     <div class="timeline reveal">
+      <div class="ver">
+        <div class="vh"><span class="v">1.5.5</span><span class="d">2026-12-06</span></div>
+        <ul>
+          <li>色度抑制加第二层：1/4 粗层定强度，1/2 精修层补回低频偏差，色块交界不再发灰</li>
+          <li>逐条带处理 + 权重查表，12MP 只多十几 MB 内存和约一百毫秒</li>
+          <li>强度低于 30% 与 32MP 以上自动跳过精修，低端机不为此冒险</li>
+        </ul>
+      </div>
       <div class="ver">
         <div class="vh"><span class="v">1.5.4</span><span class="d">2026-12-06</span></div>
         <ul>

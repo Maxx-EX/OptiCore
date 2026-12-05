@@ -488,6 +488,116 @@ namespace oc {
         }
     }
 
+    // ---------------------------------------- 1/2 分辨率精修（粗→细第二层）
+    // 1/4 那一层负责"压多少"：σ 估计、局部方差、大范围平均都在那儿，代价是 4 像素一格，
+    // 色块交界被摊平，大面积交界容易发灰。这里回到 1/2，把粗层当基线，
+    // 只补回它丢掉的低频偏差 d = 实测 − 粗层：高频色斑仍然被抹掉，低频错位被修正。
+    // 逐条带处理（96 行），峰值内存几 MB，12MP 也不会把 native 堆顶穿。
+    static void refine_chroma_half(const uint16_t *linear, int w, int h, const OcTail &tp,
+                                   const ChromaGuide &cg,
+                                   std::vector<int16_t> &out, int &rw, int &rh) {
+        rw = w / 2;
+        rh = h / 2;
+        if (cg.w < 8 || rw < 8 || rh < 8) { rw = 0; rh = 0; return; }
+        const size_t total = (size_t) rw * rh;
+        // 32MP 以上不精修：多占 16MB 换不到对应收益，低端机也不该为此冒 OOM 风险
+        if (total > 8000000u) { rw = 0; rh = 0; return; }
+        out.assign(total * 2, 0);
+
+        // 亮度差的权重查表：内层 9 抽样，直接 expf 在 12MP 上要几百毫秒
+        const float sigY = 0.030f;
+        const float inv2 = 1.f / (2.f * sigY * sigY);
+        float wtab[129];
+        for (int k = -64; k <= 64; ++k) {
+            const float t = k / 64.f;
+            wtab[k + 64] = expf(-t * t * inv2);
+        }
+
+        const float inv = 1.f / 65535.f;
+        const int band = 96;
+        std::vector<float> dcb, dcr, yl, tcb, tcr;
+        for (int y0 = 0; y0 < rh; y0 += band) {
+            const int y1 = std::min(rh, y0 + band);
+            const int ry0 = std::max(0, y0 - 1);
+            const int ry1 = std::min(rh, y1 + 1);
+            const int bn = ry1 - ry0;
+            const size_t sz = (size_t) bn * rw;
+            dcb.assign(sz, 0.f);
+            dcr.assign(sz, 0.f);
+            yl.assign(sz, 0.f);
+            tcb.resize(sz);
+            tcr.resize(sz);
+
+            for (int yy = 0; yy < bn; ++yy) {
+                const int hy = ry0 + yy;
+                for (int x = 0; x < rw; ++x) {
+                    double sr = 0, sg = 0, sb = 0;
+                    for (int dy = 0; dy < 2; ++dy) {
+                        const uint16_t *row = linear + (size_t) (hy * 2 + dy) * w * 3;
+                        for (int dx = 0; dx < 2; ++dx) {
+                            const uint16_t *p = row + (size_t) (x * 2 + dx) * 3;
+                            sr += p[0] * inv * tp.gains[0];
+                            sg += p[1] * inv * tp.gains[1];
+                            sb += p[2] * inv * tp.gains[2];
+                        }
+                    }
+                    float yv, cbv, crv;
+                    lin2ycc((float) (sr / 4.0), (float) (sg / 4.0), (float) (sb / 4.0), yv, cbv, crv);
+                    const float sx = x * 0.5f - 0.25f;
+                    const float sy = hy * 0.5f - 0.25f;
+                    const size_t i = (size_t) yy * rw + x;
+                    dcb[i] = cbv - bilin_f(cg.cb, cg.w, cg.h, sx, sy);
+                    dcr[i] = crv - bilin_f(cg.cr, cg.w, cg.h, sx, sy);
+                    yl[i] = yv;
+                }
+            }
+
+            for (int it = 0; it < 2; ++it) {
+                for (int yy = 0; yy < bn; ++yy) {
+                    const int a0 = std::max(0, yy - 1), a1 = std::min(bn - 1, yy + 1);
+                    for (int x = 0; x < rw; ++x) {
+                        const int b0 = std::max(0, x - 1), b1 = std::min(rw - 1, x + 1);
+                        const size_t ci = (size_t) yy * rw + x;
+                        float scb = 0.f, scr = 0.f, sw = 0.f;
+                        for (int aj = a0; aj <= a1; ++aj) {
+                            for (int bi = b0; bi <= b1; ++bi) {
+                                const size_t ni = (size_t) aj * rw + bi;
+                                int q = (int) ((yl[ni] - yl[ci]) * 64.f);
+                                if (q < -64) q = -64; else if (q > 64) q = 64;
+                                const float wv = wtab[q + 64];
+                                scb += dcb[ni] * wv;
+                                scr += dcr[ni] * wv;
+                                sw += wv;
+                            }
+                        }
+                        if (sw < 1e-6f) { tcb[ci] = dcb[ci]; tcr[ci] = dcr[ci]; continue; }
+                        tcb[ci] = scb / sw;
+                        tcr[ci] = scr / sw;
+                    }
+                }
+                dcb.swap(tcb);
+                dcr.swap(tcr);
+            }
+
+            for (int yy = y0; yy < y1; ++yy) {
+                const int ly = yy - ry0;
+                for (int x = 0; x < rw; ++x) {
+                    const size_t si = (size_t) ly * rw + x;
+                    const size_t di = (size_t) yy * rw + x;
+                    const float sx = x * 0.5f - 0.25f;
+                    const float sy = yy * 0.5f - 0.25f;
+                    const float cbv = bilin_f(cg.cb, cg.w, cg.h, sx, sy) + dcb[si];
+                    const float crv = bilin_f(cg.cr, cg.w, cg.h, sx, sy) + dcr[si];
+                    // 量化到 1/8192：色度 |cb|,|cr| 本来就小于 0.5，精度远超 8 位输出需要
+                    int qa = (int) lrintf(clampf(cbv, -2.f, 2.f) * 8192.f);
+                    int qb = (int) lrintf(clampf(crv, -2.f, 2.f) * 8192.f);
+                    out[di * 2 + 0] = (int16_t) qa;
+                    out[di * 2 + 1] = (int16_t) qb;
+                }
+            }
+        }
+    }
+
     static void run_tail(const uint16_t *linear, int w, int h, const OcTail &tp,
                          uint8_t *rgba) {
         const float inv = 1.f / 65535.f;
@@ -495,7 +605,13 @@ namespace oc {
         const float *m = tp.ccm;
 
         ChromaGuide cg;
-        if (tp.denoise > 0.001f) build_chroma_guide(linear, w, h, tp, tp.denoise, cg);
+        std::vector<int16_t> refine;
+        int rw = 0, rh = 0;
+        if (tp.denoise > 0.001f) {
+            build_chroma_guide(linear, w, h, tp, tp.denoise, cg);
+            // 精修层只在强度起来时才做：低档位本来就没抹多少，省这 100 多毫秒
+            if (tp.denoise > 0.30f) refine_chroma_half(linear, w, h, tp, cg, refine, rw, rh);
+        }
 
         std::vector<float> base;
         int bw = 0, bh = 0;
@@ -548,8 +664,31 @@ namespace oc {
                 if (cg.w > 0) {
                     const float sx = (x + 0.5f) * 0.25f - 0.5f;
                     const float sy = (y + 0.5f) * 0.25f - 0.5f;
-                    const float scb = bilin_f(cg.cb, cg.w, cg.h, sx, sy);
-                    const float scr = bilin_f(cg.cr, cg.w, cg.h, sx, sy);
+                    float scb, scr;
+                    if (rw > 8) {
+                        // 1/2 精修层：双线性读量化值；边缘对齐比 1/4 网格准一档
+                        float hx = x * 0.5f - 0.25f;
+                        float hy = y * 0.5f - 0.25f;
+                        if (hx < 0.f) hx = 0.f; else if (hx > rw - 1.001f) hx = rw - 1.001f;
+                        if (hy < 0.f) hy = 0.f; else if (hy > rh - 1.001f) hy = rh - 1.001f;
+                        const int ix = (int) hx, iy = (int) hy;
+                        const float fx = hx - ix, fy = hy - iy;
+                        const size_t i00 = ((size_t) iy * rw + ix) * 2;
+                        const size_t i10 = i00 + rw * 2;
+                        const float c00b = refine[i00], c00r = refine[i00 + 1];
+                        const float c10b = refine[i00 + 2], c10r = refine[i00 + 3];
+                        const float c01b = refine[i10], c01r = refine[i10 + 1];
+                        const float c11b = refine[i10 + 2], c11r = refine[i10 + 3];
+                        const float t0b = c00b * (1.f - fx) + c10b * fx;
+                        const float t0r = c00r * (1.f - fx) + c10r * fx;
+                        const float t1b = c01b * (1.f - fx) + c11b * fx;
+                        const float t1r = c01r * (1.f - fx) + c11r * fx;
+                        scb = (t0b * (1.f - fy) + t1b * fy) * (1.f / 8192.f);
+                        scr = (t0r * (1.f - fy) + t1r * fy) * (1.f / 8192.f);
+                    } else {
+                        scb = bilin_f(cg.cb, cg.w, cg.h, sx, sy);
+                        scr = bilin_f(cg.cr, cg.w, cg.h, sx, sy);
+                    }
                     const int vx = (int) clampf(sx + 0.5f, 0.f, cg.w - 1.f);
                     const int vy = (int) clampf(sy + 0.5f, 0.f, cg.h - 1.f);
                     const float vn = clampf(cg.var[(size_t) vy * cg.w + vx] * 3000.f, 0.f, 1.f);
