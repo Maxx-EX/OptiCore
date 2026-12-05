@@ -458,7 +458,7 @@ class MainActivity : Activity() {
         leftGroup.addView(presetChip, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
         actionRow.addView(leftGroup, LinearLayout.LayoutParams(0, -2, 1f))
 
-        shutterBtn = ShutterButton(this) { onShutter() }
+        shutterBtn = ShutterButton(this, { onShutter() }, { onBurst() })
         actionRow.addView(shutterBtn, LinearLayout.LayoutParams(dp(78), dp(78)))
 
         val rightGroup = LinearLayout(this).apply {
@@ -917,6 +917,7 @@ class MainActivity : Activity() {
         styleModeBar()
         chipsRow.visibility = if (m == Mode.PRO) View.VISIBLE else View.GONE
         portraitRow.visibility = if (m == Mode.PORTRAIT) View.VISIBLE else View.GONE
+        if (m == Mode.PORTRAIT && frames < 3) frames = 3
         hist.visibility = if (m == Mode.PRO && !compact) View.VISIBLE else View.GONE
         timer.visibility = if (m == Mode.VID) View.VISIBLE else View.GONE
         arc.visibility = if (m == Mode.PRO && arcOpen && !compact) View.VISIBLE else View.GONE
@@ -1239,14 +1240,22 @@ class MainActivity : Activity() {
     }
 
     private fun shoot() {
-        countdownThen { doShoot() }
+        countdownThen { doShoot(frames) }
     }
 
-    private fun doShoot() {
+    /** 长按快门：连拍 3 帧 + 位移对齐，暗光下噪点更干净。 */
+    private fun onBurst() {
+        val c = controller ?: return
+        if (mode == Mode.VID || c.recording) return
+        toast("连拍 3 帧 · 已对齐")
+        countdownThen { doShoot(3) }
+    }
+
+    private fun doShoot(n: Int) {
         val c = controller ?: return
         val evScale = 2.0.pow((ev * 0.12).toDouble()).toFloat()
         c.shoot(
-            frames, evScale,
+            n, evScale,
             preview.contrast, preview.saturation, preview.temp, 0f,
             if (mode == Mode.PORTRAIT) 0.35f else 0.55f,
             customLut ?: Presets.lutFor(presetId), wantDng,
@@ -1589,7 +1598,11 @@ class MainActivity : Activity() {
         }
     }
 
-    private class ShutterButton(ctx: Context, private val onTap: () -> Unit) : View(ctx) {
+    private class ShutterButton(
+        ctx: Context,
+        private val onTap: () -> Unit,
+        private val onLong: (() -> Unit)? = null
+    ) : View(ctx) {
         var video = false
         var recording = false
         private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -1622,15 +1635,35 @@ class MainActivity : Activity() {
             }
         }
 
+        private var longFired = false
+        private val longPress = Runnable {
+            if (onLong != null) {
+                longFired = true
+                pressed = false
+                invalidate()
+                onLong.invoke()
+            }
+        }
+
         override fun onTouchEvent(e: MotionEvent): Boolean {
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> pressed = true
+                MotionEvent.ACTION_DOWN -> {
+                    pressed = true
+                    longFired = false
+                    if (onLong != null) postDelayed(longPress, 550)
+                }
                 MotionEvent.ACTION_UP -> {
                     pressed = false
-                    performClick()
-                    onTap()
+                    removeCallbacks(longPress)
+                    if (!longFired) {
+                        performClick()
+                        onTap()
+                    }
                 }
-                MotionEvent.ACTION_CANCEL -> pressed = false
+                MotionEvent.ACTION_CANCEL -> {
+                    pressed = false
+                    removeCallbacks(longPress)
+                }
             }
             invalidate()
             return true

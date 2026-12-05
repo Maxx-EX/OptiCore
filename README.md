@@ -61,11 +61,11 @@ echo "sdk.dir=/path/to/android-sdk" > local.properties
 
 ## 已知问题
 
-- 多帧堆栈没有做帧间对齐。手持移动会产生重影，只适合静止场景或依靠机身防抖。金字塔 LK 光流在计划内但未实现。
+- 多帧堆栈已做帧间对齐：1/4 分辨率亮度上做粗到细的平移搜索（±16px），再按位移累加。只有平移、没有旋转与缩放，转手腕的幅度大时仍会糊。
 - DNG 的 `ColorMatrix1` 由 `COLOR_CORRECTION_TRANSFORM` 经 sRGB→XYZ 复合后反推，与原厂固件写入的矩阵存在偏差，极端色域下可见色偏。
 - LSC / DPC 表未从 `/vendor/etc/camera/` 提取，RAW 在第三方软件中的边角亮度与坏点校正弱于原厂。
 - 峰值对焦与斑马纹在片元着色器里做，基于外部纹理采样，边缘精度受预览分辨率限制。
-- 录像不叠滤镜：MediaRecorder 拿的是摄像机原始 Surface，绕过了 GL 管线。要带滤镜需要改成 `MediaCodec` + 双 Surface 的 EGL 共享上下文，工作量另算。
+- 录像已改成 GL 直通：调色后的帧由 EGL 推到 MediaRecorder 的输入面，滤镜、变焦、曝光都进片。
 - 崩溃日志写在外部私有目录 `last_crash.txt`，下次启动会在左上角提示，长按可查看栈。
 
 ## 1.3.0 变更

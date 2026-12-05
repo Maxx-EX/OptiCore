@@ -205,12 +205,12 @@ footer{border-top:1px solid var(--line);padding:44px 0 60px}
       OpenGL ES 3.1 负责每一帧的颜色——没有套壳，没有第三方滤镜库。
     </p>
     <div class="cta reveal">
-      <a class="btn btn-p" href="#download">下载 APK <small>v1.4.0</small></a>
+      <a class="btn btn-p" href="#download">下载 APK <small>v1.4.1</small></a>
       <a class="btn btn-g" href="https://github.com/Maxx-EX/OptiCore" target="_blank" rel="noopener">查看源码</a>
     </div>
 
     <div class="spec-strip reveal">
-      <div><span>VERSION</span><b>1.4.0</b></div>
+      <div><span>VERSION</span><b>1.4.1</b></div>
       <div><span>PLATFORM</span><b>Android 10+</b></div>
       <div><span>ABI</span><b>arm64 / armv7</b></div>
       <div><span>LICENSE</span><b>Apache-2.0</b></div>
@@ -253,7 +253,7 @@ footer{border-top:1px solid var(--line);padding:44px 0 60px}
       <div class="card">
         <div class="n">03</div>
         <h3>人像磨皮（自研）</h3>
-        <p>肤色掩膜 + 平坦度判定：只压低频亮度差，五官发丝边缘整段保留，磨完不是塑料脸。</p>
+        <p>肤色掩膜 + 平坦度判定：只压低频亮度差，五官发丝边缘整段保留；配合连拍对齐压噪，磨完不是塑料脸。</p>
         <span class="k">SKIN MASK · EDGE KEEP</span>
       </div>
       <div class="card">
@@ -337,11 +337,11 @@ footer{border-top:1px solid var(--line);padding:44px 0 60px}
     <p class="sub reveal">debug 签名，可直接侧载。首次启动需要相机与麦克风权限，拒绝麦克风只影响录像声音。</p>
 
     <div class="dlbox reveal">
-      <h3>OptiCore 1.4.0</h3>
+      <h3>OptiCore 1.4.1</h3>
       <div class="meta">APK · 3.1 MB · arm64-v8a + armeabi-v7a · 2026-12-05</div>
       <div class="dlrow">
-        <a class="btn btn-p" href="https://aka.doubaocdn.com/s/mzKFcAFxef">下载 APK</a>
-        <a class="btn btn-g" href="https://aka.doubaocdn.com/s/JL9EHCT7dM">源码包</a>
+        <a class="btn btn-p" href="https://aka.doubaocdn.com/s/VSHhIuaMmK">下载 APK</a>
+        <a class="btn btn-g" href="https://aka.doubaocdn.com/s/jUfbs7gqYx">源码包</a>
         <a class="btn btn-g" href="https://github.com/Maxx-EX/OptiCore" target="_blank" rel="noopener">GitHub</a>
       </div>
       <p class="note">
@@ -357,6 +357,14 @@ footer{border-top:1px solid var(--line);padding:44px 0 60px}
     <div class="slabel reveal">05 — CHANGELOG</div>
     <h2 class="reveal">更新日志</h2>
     <div class="timeline reveal">
+      <div class="ver">
+        <div class="vh"><span class="v">1.4.1</span><span class="d">2026-12-05</span></div>
+        <ul>
+          <li>多帧堆栈加入帧间对齐：1/4 分辨率亮度做粗到细平移搜索（±16px），手持连拍不再重影</li>
+          <li>长按快门 = 连拍 3 帧 + 对齐，暗光噪点更干净</li>
+          <li>人像模式默认走 3 帧堆栈，成片锐化降到 0.35 保皮肤质感</li>
+        </ul>
+      </div>
       <div class="ver">
         <div class="vh"><span class="v">1.4.0</span><span class="d">2026-12-05</span></div>
         <ul>

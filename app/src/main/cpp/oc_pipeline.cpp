@@ -464,8 +464,82 @@ namespace oc {
         struct StackBuf {
             std::vector<float> acc;
             int w = 0, h = 0, n = 0;
+            std::vector<uint8_t> refLuma;   // 半分辨率参考帧亮度
+            int hw = 0, hh = 0;
+            int lastDx = 0, lastDy = 0;     // 上一帧对齐位移（全分辨率像素）
         };
         StackBuf gStack;
+
+        // 1/4 分辨率亮度：位移搜索只要 1/16 的像素量，手机上几十毫秒能跑完
+        static void quarter_luma(const uint8_t *Y, int w, int h, int yStride,
+                                 std::vector<uint8_t> &out, int &qw, int &qh) {
+            qw = w / 4;
+            qh = h / 4;
+            if (qw <= 0 || qh <= 0) return;
+            out.resize((size_t) qw * qh);
+            for (int y = 0; y < qh; ++y) {
+                const uint8_t *r0 = Y + (size_t) (y * 4) * yStride;
+                const uint8_t *r1 = Y + (size_t) (y * 4 + 1) * yStride;
+                const uint8_t *r2 = Y + (size_t) (y * 4 + 2) * yStride;
+                const uint8_t *r3 = Y + (size_t) (y * 4 + 3) * yStride;
+                uint8_t *o = out.data() + (size_t) y * qw;
+                for (int x = 0; x < qw; ++x) {
+                    int s = r0[x * 4] + r0[x * 4 + 1] + r0[x * 4 + 2] + r0[x * 4 + 3]
+                          + r1[x * 4] + r1[x * 4 + 1] + r1[x * 4 + 2] + r1[x * 4 + 3]
+                          + r2[x * 4] + r2[x * 4 + 1] + r2[x * 4 + 2] + r2[x * 4 + 3]
+                          + r3[x * 4] + r3[x * 4 + 1] + r3[x * 4 + 2] + r3[x * 4 + 3];
+                    o[x] = (uint8_t) (s >> 4);
+                }
+            }
+        }
+
+        // 粗到细的平移搜索：ref(x,y) ≈ cur(x+dx, y+dy)
+        static void best_shift(const std::vector<uint8_t> &ref, const std::vector<uint8_t> &cur,
+                               int hw, int hh, int range, int &bx, int &by) {
+            bx = 0; by = 0;
+            if (hw < range * 4 || hh < range * 4) return;
+            long best = -1;
+            const int coarse = 2;
+            for (int dy = -range; dy <= range; dy += coarse) {
+                for (int dx = -range; dx <= range; dx += coarse) {
+                    long sad = 0;
+                    int cnt = 0;
+                    for (int y = range; y < hh - range; y += 2) {
+                        const uint8_t *a = ref.data() + (size_t) y * hw;
+                        const uint8_t *b = cur.data() + (size_t) (y + dy) * hw;
+                        for (int x = range; x < hw - range; x += 2) {
+                            int v = (int) a[x] - (int) b[x + dx];
+                            sad += v < 0 ? -v : v;
+                            cnt++;
+                        }
+                    }
+                    if (cnt == 0) continue;
+                    long sc = sad * 100 / cnt;
+                    if (best < 0 || sc < best) { best = sc; bx = dx; by = dy; }
+                }
+            }
+            // 在粗结果周围再走一遍 ±1
+            int cx = bx, cy = by;
+            for (int dy = cy - 1; dy <= cy + 1; ++dy) {
+                for (int dx = cx - 1; dx <= cx + 1; ++dx) {
+                    if (dx < -range || dx > range || dy < -range || dy > range) continue;
+                    long sad = 0;
+                    int cnt = 0;
+                    for (int y = range; y < hh - range; y += 2) {
+                        const uint8_t *a = ref.data() + (size_t) y * hw;
+                        const uint8_t *b = cur.data() + (size_t) (y + dy) * hw;
+                        for (int x = range; x < hw - range; x += 2) {
+                            int v = (int) a[x] - (int) b[x + dx];
+                            sad += v < 0 ? -v : v;
+                            cnt++;
+                        }
+                    }
+                    if (cnt == 0) continue;
+                    long sc = sad * 100 / cnt;
+                    if (sc < best) { best = sc; bx = dx; by = dy; }
+                }
+            }
+        }
     }
 
     void stack_begin(int w, int h) {
@@ -474,22 +548,52 @@ namespace oc {
         gStack.h = h;
         gStack.n = 0;
         gStack.acc.assign((size_t) w * h * 3, 0.f);
+        gStack.refLuma.clear();
+        gStack.hw = w / 2;
+        gStack.hh = h / 2;
+        gStack.lastDx = 0;
+        gStack.lastDy = 0;
     }
 
     void stack_add(const uint8_t *Y, const uint8_t *U, const uint8_t *V,
                    int w, int h, int yStride, int uvStride, int uvPixelStride) {
         std::lock_guard<std::mutex> lock(gLock);
         if ((int) gStack.acc.size() != w * h * 3) return;
+
+        // 第一帧当参考；之后每帧先找平移量，再按位移累加。
+        // 不带对齐的时域平均在手持连拍下只会把重影一起平均掉。
+        std::vector<uint8_t> curLuma;
+        int hw = 0, hh = 0;
+        int dx = 0, dy = 0;
+        quarter_luma(Y, w, h, yStride, curLuma, hw, hh);
+        if (hw > 0) {
+            if (gStack.refLuma.size() != curLuma.size()) {
+                gStack.refLuma = curLuma;
+                gStack.hw = hw;
+                gStack.hh = hh;
+            } else {
+                best_shift(gStack.refLuma, curLuma, hw, hh, 4, dx, dy);
+                dx *= 4; dy *= 4;                 // 1/4 分辨率 → 全分辨率
+                gStack.lastDx = dx;
+                gStack.lastDy = dy;
+            }
+        }
+
         for (int y = 0; y < h; ++y) {
-            const uint8_t *yrow = Y + (size_t) y * yStride;
-            const uint8_t *urow = U + (size_t) (y >> 1) * uvStride;
-            const uint8_t *vrow = V + (size_t) (y >> 1) * uvStride;
+            int sy = y + dy;
+            if (sy < 0) sy = 0; else if (sy >= h) sy = h - 1;
+            const uint8_t *yrow = Y + (size_t) sy * yStride;
+            const uint8_t *urow = U + (size_t) (sy >> 1) * uvStride;
+            const uint8_t *vrow = V + (size_t) (sy >> 1) * uvStride;
             float *orow = gStack.acc.data() + (size_t) y * w * 3;
             for (int x = 0; x < w; ++x) {
-                int ui = (x >> 1) * uvPixelStride;
-                float R = clampf((yrow[x] - 16.f) * 1.164f + 1.793f * (vrow[ui] - 128.f), 0.f, 255.f) / 255.f;
-                float G = clampf((yrow[x] - 16.f) * 1.164f - 0.213f * (urow[ui] - 128.f) - 0.533f * (vrow[ui] - 128.f), 0.f, 255.f) / 255.f;
-                float B = clampf((yrow[x] - 16.f) * 1.164f + 2.112f * (urow[ui] - 128.f), 0.f, 255.f) / 255.f;
+                int sx = x + dx;
+                if (sx < 0) sx = 0; else if (sx >= w) sx = w - 1;
+                int ui = (sx >> 1) * uvPixelStride;
+                int yy = yrow[sx];
+                float R = clampf((yy - 16.f) * 1.164f + 1.793f * (vrow[ui] - 128.f), 0.f, 255.f) / 255.f;
+                float G = clampf((yy - 16.f) * 1.164f - 0.213f * (urow[ui] - 128.f) - 0.533f * (vrow[ui] - 128.f), 0.f, 255.f) / 255.f;
+                float B = clampf((yy - 16.f) * 1.164f + 2.112f * (urow[ui] - 128.f), 0.f, 255.f) / 255.f;
                 orow[x * 3 + 0] += srgb_decode(R);
                 orow[x * 3 + 1] += srgb_decode(G);
                 orow[x * 3 + 2] += srgb_decode(B);
