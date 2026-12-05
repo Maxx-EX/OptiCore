@@ -102,7 +102,8 @@ class CameraController(private val ctx: Context) {
 
     private var resultCcm: FloatArray? = null
     private var resultGains: FloatArray? = null
-    private var lastIso = 400
+    /** 上一帧的实际 ISO，色度抑制的噪声先验用它。 */
+    @Volatile var lastIso = 400
     private var lastExposure = 8_000_000L
 
     /** 当前实际曝光时间（纳秒），给状态栏算快门角用。 */
@@ -435,6 +436,7 @@ class CameraController(private val ctx: Context) {
                     resultGains = floatArrayOf(g.red, g.greenEven, g.blue)
                 }
                 result.get(CaptureResult.SENSOR_SENSITIVITY)?.let { lastIso = it }
+                result.get(CaptureResult.SENSOR_SENSITIVITY)?.let { lastIso = it }
                 result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { lastExposure = it }
                 result.get(CaptureResult.STATISTICS_FACES)?.let { faceCount = it.size }
             }
@@ -610,7 +612,7 @@ class CameraController(private val ctx: Context) {
                             val out = directBuffer(accW * accH * 4)
                             val ok = Native.stackFinish(
                                 out, gains, ccm, evScale, contrast, saturation, temp, tint,
-                                sharpen, denoise, lut, wantDng
+                                sharpen, denoise, lastIso.toFloat(), lut, wantDng
                             )
                             if (!ok) { onFail("堆栈失败"); return@execute }
                             saveRgba(out, accW, accH, wantDng, ccm, gains, onDone, onFail)
@@ -668,7 +670,7 @@ class CameraController(private val ctx: Context) {
                             val out = directBuffer(accW * accH * 4)
                             val ok = Native.hdrFinish(
                                 out, gains, ccm, evScale, contrast, saturation, temp, tint,
-                                sharpen, denoise, lut, wantDng
+                                sharpen, denoise, lastIso.toFloat(), lut, wantDng
                             )
                             if (!ok) { onFail("HDR 融合失败"); return@execute }
                             saveRgba(out, accW, accH, wantDng, ccm, gains, onDone, onFail)
@@ -711,14 +713,14 @@ class CameraController(private val ctx: Context) {
                                 f.raw, f.w, f.h, f.rawStride, caps?.cfa ?: 0,
                                 (caps?.blackLevel ?: 64).toFloat(), (caps?.whiteLevel ?: 1023).toFloat(),
                                 out, gains, ccm, evScale, contrast, saturation, temp, tint, sharpen,
-                                denoise, lut, wantDng
+                                denoise, lastIso.toFloat(), lut, wantDng
                             )
                         } else {
                             Native.processYuv(
                                 f.y, f.u, f.v, f.w, f.h,
                                 f.yStride, f.uStride, f.uPixel,
                                 out, gains, ccm, evScale, contrast, saturation, temp, tint, sharpen,
-                                denoise, lut, wantDng
+                                denoise, lastIso.toFloat(), lut, wantDng
                             )
                         }
                         if (!ok) { onFail("管线处理失败"); return@execute }

@@ -312,6 +312,7 @@ namespace oc {
         int w = 0, h = 0;
         std::vector<float> cb, cr, var, yl;
         float sigU = 0.f, sigV = 0.f;
+        float kU = 0.f, kV = 0.f;   // 实际生效的混合上限（含 ISO 增益）
     };
 
     static void build_chroma_guide(const uint16_t *linear, int w, int h,
@@ -376,16 +377,30 @@ namespace oc {
         g.sigU = estimate(g.cb);
         g.sigV = estimate(g.cr);
 
+        // ISO 先验：4×4 平均已经把高频噪点抹掉一层，实测值偏小；
+        // 暗光下要兜一个下限，不然降噪强度会随着画面"看起来很干净"而失效。
+        const float isoRef = tp.iso > 1.f ? tp.iso : 100.f;
+        const float sigPrior = 0.0022f * std::sqrt(isoRef / 100.f);
+        if (g.sigU < sigPrior) g.sigU = sigPrior;
+        if (g.sigV < sigPrior) g.sigV = sigPrior;
+        // Cr 的噪声普遍高于 Cb，同一传感器实测约 1.15–1.3 倍，这里做保守补偿
+        if (g.sigV < g.sigU * 1.15f) g.sigV = g.sigU * 1.15f;
+
+        // 核尺寸随噪声走：噪得厉害才敢开 5×5，干净的画面用 3×3 少动细节
+        const float sigAvg = 0.5f * (g.sigU + g.sigV);
+        const int radius = sigAvg > 0.010f ? 2 : 1;
+
         // 引导平滑：亮度越接近权重越大。容许差 σy 随局部方差收紧——
         // 平坦区放开来糊，纹理区只敢在很接近的亮度之间平均，彩色边缘因此不被抹灰。
         const float sigmaY0 = 0.055f;
         std::vector<float> tcb(n), tcr(n);
-        for (int it = 0; it < 3; ++it) {
+        const int maxIter = sigAvg > 0.010f ? 3 : 2;
+        for (int it = 0; it < maxIter; ++it) {
             double resid = 0.0;
             for (int y = 0; y < qh; ++y) {
-                const int y0 = std::max(0, y - 1), y1 = std::min(qh - 1, y + 1);
+                const int y0 = std::max(0, y - radius), y1 = std::min(qh - 1, y + radius);
                 for (int x = 0; x < qw; ++x) {
-                    const int x0 = std::max(0, x - 1), x1 = std::min(qw - 1, x + 1);
+                    const int x0 = std::max(0, x - radius), x1 = std::min(qw - 1, x + radius);
                     const size_t ci = (size_t) y * qw + x;
                     const float syl = sigmaY0 / (1.f + 4.f * g.var[ci] / (g.var[ci] + 0.0008f));
                     const float inv2 = 1.f / (2.f * syl * syl);

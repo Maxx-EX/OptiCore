@@ -337,11 +337,11 @@ footer{border-top:1px solid var(--line);padding:44px 0 60px}
     <p class="sub reveal">debug 签名，可直接侧载。首次启动需要相机与麦克风权限，拒绝麦克风只影响录像声音。</p>
 
     <div class="dlbox reveal">
-      <h3>OptiCore 1.4.7</h3>
+      <h3>OptiCore 1.4.8</h3>
       <div class="meta">APK · 3.1 MB · arm64-v8a + armeabi-v7a · 2026-12-05</div>
       <div class="dlrow">
-        <a class="btn btn-p" href="https://aka.doubaocdn.com/s/JAPn4oBeOT">下载 APK</a>
-        <a class="btn btn-g" href="https://aka.doubaocdn.com/s/WABJKNRsRW">源码包</a>
+        <a class="btn btn-p" href="https://aka.doubaocdn.com/s/GW8rhNpZYr">下载 APK</a>
+        <a class="btn btn-g" href="https://aka.doubaocdn.com/s/W58sNKv1H9">源码包</a>
         <a class="btn btn-g" href="https://github.com/Maxx-EX/OptiCore" target="_blank" rel="noopener">GitHub</a>
       </div>
       <p class="note">
@@ -357,6 +357,14 @@ footer{border-top:1px solid var(--line);padding:44px 0 60px}
     <div class="slabel reveal">05 — CHANGELOG</div>
     <h2 class="reveal">更新日志</h2>
     <div class="timeline reveal">
+      <div class="ver">
+        <div class="vh"><span class="v">1.4.8</span><span class="d">2026-12-05</span></div>
+        <ul>
+          <li>色度抑制接入实际 ISO：实测值与泊松噪声先验取大，4×4 平均把噪点抹平后强度也不会失控掉到零</li>
+          <li>核尺寸与迭代次数随噪声自适应：噪得厉害才开 5×5 跑三轮，干净画面用 3×3 两轮</li>
+          <li>Cr 按 1.15 倍保守补偿 Cb，跟着多数传感器的真实噪声比例走</li>
+        </ul>
+      </div>
       <div class="ver">
         <div class="vh"><span class="v">1.4.7</span><span class="d">2026-12-05</span></div>
         <ul>
