@@ -611,9 +611,19 @@ void main(){
         vec3 m4 = texture(uTex, uv - vec2(0.0, e.y)).rgb;
         vec3 mn = min(min(m0, m1), min(min(m2, m3), m4));
         float dark = min(min(mn.r, mn.g), mn.b);
-        float A = 0.92;
-        float t = clamp(1.0 - 0.88 * uHaze * (dark / A), 0.25, 1.0);
-        raw = max((raw - vec3(A * (1.0 - t))) / t, 0.0);
+        // 大气光不能写死 0.92：阴天、室内这类场景整幅都在 0.3~0.5，
+        // 固定 A 会让 A*(1-t) 比画面本身还大，减完全成负数 —— 取景变全黑、只剩亮边。
+        // 这里跟着局部暗通道自适应，并夹住范围。
+        float A = clamp(dark * 1.35 + 0.10, 0.30, 0.88);
+        float t = clamp(1.0 - 0.72 * uHaze * (dark / A), 0.45, 1.0);
+        // 高光保护：亮度已经接近雾色的一带不再往里灌增益
+        float lum0 = luma(raw);
+        float hp = smoothstep(0.70 * A, A, lum0);
+        t = mix(t, 1.0, hp);
+        float a1 = A * (1.0 - t);
+        vec3 dh = (raw - vec3(a1)) / t;
+        // 保底：去雾只提对比，不许把像素压到接近 0，也不许放大超过 3 倍
+        raw = clamp(dh, raw * 0.45, raw * 3.0 + 0.05);
     }
 
     // 实时色度抑制：四邻域平均只动 Cb/Cr，亮度原样，锐度不掉。

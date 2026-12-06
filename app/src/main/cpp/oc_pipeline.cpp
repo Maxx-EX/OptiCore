@@ -822,6 +822,7 @@ namespace oc {
             vh = h / 8;
             if (vw >= 8 && vh >= 8) {
                 std::vector<float> dark((size_t) vw * vh, 1.f);
+                std::vector<float> guide((size_t) vw * vh, 0.f);
                 for (int y = 0; y < vh; ++y) {
                     for (int x = 0; x < vw; ++x) {
                         float mn = 1.f;
@@ -844,6 +845,17 @@ namespace oc {
                             }
                         }
                         dark[(size_t) y * vw + x] = mn;
+                        // 引导图另存一张 1/8 灰度（同一色彩域），给透射率精化用
+                        {
+                            const uint16_t *p = linear + (size_t) (y * 8) * w * 3 + (size_t) (x * 8) * 3;
+                            const float r = p[0] * inv * tp.gains[0];
+                            const float g = p[1] * inv * tp.gains[1];
+                            const float b = p[2] * inv * tp.gains[2];
+                            const float tr = m[0] * r + m[1] * g + m[2] * b;
+                            const float tg = m[3] * r + m[4] * g + m[5] * b;
+                            const float tb = m[6] * r + m[7] * g + m[8] * b;
+                            guide[(size_t) y * vw + x] = 0.2126f * tr + 0.7152f * tg + 0.0722f * tb;
+                        }
                     }
                 }
                 // 大气光：暗通道里最亮的那一小撮的均值。直接用全图最亮像素会被灯光带偏。
@@ -875,18 +887,60 @@ namespace oc {
                         tmpv[(size_t) y * vw + x] = m;
                     }
                 }
-                for (int y = 0; y < vh; ++y) {
-                    for (int x = 0; x < vw; ++x) {
-                        float sum = 0.f;
-                        int cnt = 0;
-                        for (int dy = -1; dy <= 1; ++dy)
-                            for (int dx = -1; dx <= 1; ++dx) {
-                                const int yy = y + dy, xx = x + dx;
-                                if (yy < 0 || yy >= vh || xx < 0 || xx >= vw) continue;
-                                sum += tmpv[(size_t) yy * vw + xx];
-                                cnt++;
+                // 透射率精化：用同域灰度图做引导滤波（He et al. 的快速版）。
+                // 盒式均值抹平会把建筑边缘的 t 拖过去，成片边上就挂一圈白气 —— 也就是"光晕"。
+                // 引导滤波让 t 跟着灰度边缘走，边缘处不被平滑，光晕基本消失。
+                {
+                    const int rr = 4;
+                    auto boxMean = [](const std::vector<float> &src, int ww, int hh, int r,
+                                      std::vector<float> &dst) {
+                        dst.assign(src.size(), 0.f);
+                        std::vector<float> tmp(src.size(), 0.f);
+                        for (int yy = 0; yy < hh; ++yy) {
+                            float acc = 0.f;
+                            int cnt = 0;
+                            for (int xx = 0; xx <= r && xx < ww; ++xx) { acc += src[(size_t) yy * ww + xx]; cnt++; }
+                            for (int xx = 0; xx < ww; ++xx) {
+                                tmp[(size_t) yy * ww + xx] = acc / (float) cnt;
+                                const int add = xx + r + 1, sub = xx - r;
+                                if (add < ww) { acc += src[(size_t) yy * ww + add]; cnt++; }
+                                if (sub >= 0) { acc -= src[(size_t) yy * ww + sub]; cnt--; }
                             }
-                        veil[(size_t) y * vw + x] = cnt > 0 ? sum / cnt : 1.f;
+                        }
+                        for (int xx = 0; xx < ww; ++xx) {
+                            float acc = 0.f;
+                            int cnt = 0;
+                            for (int yy = 0; yy <= r && yy < hh; ++yy) { acc += tmp[(size_t) yy * ww + xx]; cnt++; }
+                            for (int yy = 0; yy < hh; ++yy) {
+                                dst[(size_t) yy * ww + xx] = acc / (float) cnt;
+                                const int add = yy + r + 1, sub = yy - r;
+                                if (add < hh) { acc += tmp[(size_t) add * ww + xx]; cnt++; }
+                                if (sub >= 0) { acc -= tmp[(size_t) sub * ww + xx]; cnt--; }
+                            }
+                        }
+                    };
+                    std::vector<float> mI, mP, mII, mIP, mA, mB;
+                    boxMean(guide, vw, vh, rr, mI);
+                    boxMean(tmpv, vw, vh, rr, mP);
+                    std::vector<float> vII(nv), vIP(nv);
+                    for (size_t i = 0; i < nv; ++i) {
+                        vII[i] = guide[i] * guide[i];
+                        vIP[i] = guide[i] * tmpv[i];
+                    }
+                    boxMean(vII, vw, vh, rr, mII);
+                    boxMean(vIP, vw, vh, rr, mIP);
+                    std::vector<float> va(nv, 0.f), vb(nv, 0.f);
+                    const float eps = 0.0025f;
+                    for (size_t i = 0; i < nv; ++i) {
+                        const float varI = mII[i] - mI[i] * mI[i];
+                        const float cov = mIP[i] - mI[i] * mP[i];
+                        va[i] = cov / (varI + eps);
+                        vb[i] = mP[i] - va[i] * mI[i];
+                    }
+                    boxMean(va, vw, vh, rr, mA);
+                    boxMean(vb, vw, vh, rr, mB);
+                    for (size_t i = 0; i < nv; ++i) {
+                        veil[i] = clampf(mA[i] * guide[i] + mB[i], 0.30f, 1.f);
                     }
                 }
             }
@@ -921,7 +975,16 @@ namespace oc {
                     float b0 = clampf(bilin_f(base, bw, bh, sx, sy), 0.f, 1.f);
                     float t = clampf((0.28f - b0) / 0.26f, 0.f, 1.f);
                     const float w2 = t * t * (3.f - 2.f * t);
-                    const float ag = 1.f + autoLift * w2;
+                    // 结构调制：平坦暗区（方差低）里抬起来的基本是噪点，
+                    // 有纹理的暗部才值得救。权重 0.55–1.0，抬亮总量不变。
+                    float structW = 1.f;
+                    if (cg.w > 0) {
+                        const int cx2 = (int) clampf((x + 0.5f) * 0.25f, 0.f, cg.w - 1.f);
+                        const int cy2 = (int) clampf((y + 0.5f) * 0.25f, 0.f, cg.h - 1.f);
+                        const float vn3 = clampf(cg.var[(size_t) cy2 * cg.w + cx2] * 3000.f, 0.f, 1.f);
+                        structW = 0.55f + 0.45f * vn3;
+                    }
+                    const float ag = 1.f + autoLift * w2 * structW;
                     nr *= ag; ng *= ag; nb *= ag;
                 }
 
@@ -988,7 +1051,17 @@ namespace oc {
                     const float sx = (x + 0.5f) * 0.125f - 0.5f;
                     const float sy = (y + 0.5f) * 0.125f - 0.5f;
                     float t = bilin_f(veil, vw, vh, sx, sy);
-                    if (t < 0.22f) t = 0.22f;
+                    if (t < 0.30f) t = 0.30f;
+                    // 高光保护：亮度已经逼近雾色 A 的区域，本来就是"雾后面最亮的那层"，
+                    // 再往里灌增益只会把天空、白墙推成脏灰。这里让 t 向 1 靠，
+                    // 也就是在这个亮度带里主动减弱去雾，越亮减得越狠。
+                    {
+                        const float lum0 = 0.2126f * nr + 0.7152f * ng + 0.0722f * nb;
+                        float hp = (lum0 - 0.72f * hazeA) / (0.28f * hazeA + 1e-4f);
+                        hp = clampf(hp, 0.f, 1.f);
+                        hp = hp * hp * (3.f - 2.f * hp);
+                        t = t + (1.f - t) * hp;
+                    }
                     float a1 = hazeA * (1.f - t);
                     if (a1 > 0.55f) a1 = 0.55f;   // 雾层扣除上限：再厚也不许把底片抹平
                     const float invt = 1.f / t;
@@ -1013,6 +1086,25 @@ namespace oc {
                     cr2 = clampf(cr2, loR, hiR);
                     cg2 = clampf(cg2, loG, hiG);
                     cb2 = clampf(cb2, loB, hiB);
+
+                    // 色偏约束：去雾本质是"减一个常数再除一个系数"，三通道一起动手，
+                    // 稍有偏差就会把整片远景推向青或紫。这里盯住色度矢量的长度，
+                    // 超过原图 1.55 倍的按比例收回来，色相不动、只收彩度。
+                    {
+                        const float gO = 0.299f * nr + 0.587f * ng + 0.114f * nb;
+                        const float gN = 0.299f * cr2 + 0.587f * cg2 + 0.114f * cb2;
+                        const float d0r = nr - gO, d0g = ng - gO, d0b = nb - gO;
+                        const float d1r = cr2 - gN, d1g = cg2 - gN, d1b = cb2 - gN;
+                        const float m0sq = d0r * d0r + d0g * d0g + d0b * d0b;
+                        const float m1sq = d1r * d1r + d1g * d1g + d1b * d1b;
+                        const float cap = 1.55f * sqrtf(m0sq) + 0.03f;
+                        if (m1sq > cap * cap && m1sq > 1e-8f) {
+                            const float k2 = cap / sqrtf(m1sq);
+                            cr2 = gN + d1r * k2;
+                            cg2 = gN + d1g * k2;
+                            cb2 = gN + d1b * k2;
+                        }
+                    }
                     nr += (cr2 - nr) * wgt;
                     ng += (cg2 - ng) * wgt;
                     nb += (cb2 - nb) * wgt;
