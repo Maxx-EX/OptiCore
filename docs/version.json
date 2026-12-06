@@ -1,15 +1,14 @@
 {
-  "versionCode": 38,
-  "versionName": "1.14.0",
+  "versionCode": 39,
+  "versionName": "1.15.0",
   "date": "2026-12-06",
   "size": "3.3 MB",
-  "apk": "https://aka.doubaocdn.com/s/Yu5nnjbnHf",
+  "apk": "https://aka.doubaocdn.com/s/bBwJGF7UQL",
   "notes": [
-    "修复取景器整体变黑：GL 端去雾大气光写死 0.92、输出无下限，把画面减成负数",
-    "去雾两端统一：大气光自适应、高光保护、结果夹在原值 45%–3 倍之间",
-    "透射率精化改为引导滤波，建筑边缘不再挂白气（光晕）",
-    "新增去雾色偏约束：色度矢量超原图 1.55 倍即按比例收，色相不动",
-    "暗部恢复按局部结构调制：平坦暗区少提，纹理暗区照提"
+    "根治成片黑底＋白描边：动态关掉时阴影提亮读到未初始化的增益表，整幅被乘成 0",
+    "增益表默认填 1，阴影提亮分支加上 shadowEff 判定，不再吃空表",
+    "本地搭建管线回归测试台，中性参数下由 mean 0.0 修正到 155",
+    "承接 1.14.0：GL 取景去雾大气光自适应、引导滤波透射率、去雾色偏约束"
   ],
-  "source": "https://aka.doubaocdn.com/s/qqrkz4PDWC"
+  "source": "https://aka.doubaocdn.com/s/LtbsuZXU8Q"
 }

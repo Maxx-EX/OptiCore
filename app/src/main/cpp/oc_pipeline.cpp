@@ -775,7 +775,11 @@ namespace oc {
 
         std::vector<float> base;
         int bw = 0, bh = 0;
+        // 这张表只有 shadowEff 真正生效时才会被填。但"自动暗部恢复"同样会构建 base，
+        // 于是下面的阴影提亮分支只凭 bw>0 就会进 —— 拿着没初始化的表去乘，
+        // 整幅画面被乘成 0，成片就是黑底加一圈锐化出来的描边。默认置 1 兜底。
         float gainLut[256];
+        for (int i = 0; i < 256; ++i) gainLut[i] = 1.f;
         // 动态范围做场景自适应：低反差（雾、阴天、灰白天空）里抬阴影，
         // 抬起来的全是噪点和灰雾，观感只会更脏。反差低于阈值就按比例收增益。
         float shadowEff = tp.shadow;
@@ -989,7 +993,7 @@ namespace oc {
                 }
 
                 // 阴影提亮：增益只来自低频基底，边缘两侧增益一致，不出光晕
-                if (bw > 0) {
+                if (shadowEff > 0.01f && bw > 0) {
                     const float sx = (x + 0.5f) * 0.25f - 0.5f;
                     const float sy = (y + 0.5f) * 0.25f - 0.5f;
                     float b0 = bilin_f(base, bw, bh, sx, sy);
