@@ -1203,6 +1203,15 @@ class MainActivity : Activity() {
             toast(if (denoise > 0.001f) "降噪：" + denoiseLabel().removePrefix("降噪 ") + "（按区域自适应）" else "降噪已关闭")
         })
         panel.addView(domainRow)
+        if (wantDng) {
+            panel.addView(TextView(this).apply {
+                text = "DNG 按当前画幅裁切，与 JPEG 同框：像素数据仍是整幅，只在文件里写了裁切窗口，所以体积不变、后期随时能拉回全幅。"
+                setTextColor(Look.p.textSoft)
+                textSize = 10f
+                setPadding(dp(16), dp(2), dp(16), dp(2))
+                setLineSpacing(dp(2).toFloat(), 1f)
+            })
+        }
         if (denoise > 0.001f) {
             panel.addView(TextView(this).apply {
                 text = "降噪按区域分配：雾、天空、墙面这类平坦低反差区加压去噪；招牌字、屋瓦、织物这类高反差结构自动减量保护。不用手动切档。"

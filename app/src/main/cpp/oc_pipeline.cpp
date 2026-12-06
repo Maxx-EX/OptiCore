@@ -1524,9 +1524,46 @@ namespace oc {
         gLinear.cameraModel = model ? model : "";
     }
 
+    // 只记下画幅，真正的裁切在写盘时算——那时方向码才刚由 set_dng_meta 写进 gLinear，
+    // 而方向码决定这里该不该把宽高倒过来（竖拍时 640x480 显示出来是 480x640）。
+    static float gCropAspect = 0.f;
+    static void apply_dng_crop_locked() {
+        const float aspect = gCropAspect;
+        gLinear.cropW = 0; gLinear.cropH = 0;
+        gLinear.cropX = 0; gLinear.cropY = 0;
+        if (aspect <= 0.01f) return;
+        const int w = gLinear.width, h = gLinear.height;
+        if (w < 8 || h < 8) return;
+        // DNG 里的像素还停在传感器方向，而 UI 的画幅是"拿在手里看到的"方向：
+        // 方向码 6/8 时两者宽高互换，比例取倒数。
+        const bool rot = (gLinear.orientation == 6 || gLinear.orientation == 8);
+        const float a = rot ? (1.f / aspect) : aspect;
+        int cx = 0, cy = 0, cw = w, ch = h;
+        const float cur = (float) w / (float) h;
+        if (cur > a + 1e-4f) {
+            cw = (int) std::lround((float) h * a);
+            if (cw < 2) cw = 2;
+            if (cw > w) cw = w;
+            cx = (w - cw) / 2;
+        } else if (cur < a - 1e-4f) {
+            ch = (int) std::lround((float) w / a);
+            if (ch < 2) ch = 2;
+            if (ch > h) ch = h;
+            cy = (h - ch) / 2;
+        }
+        // 偶数对齐：多数解码器对奇数尺寸的 LinearRaw 会直接判非法
+        cw &= ~1; ch &= ~1; cx &= ~1; cy &= ~1;
+        if (cw < 2 || ch < 2) return;
+        gLinear.cropX = cx; gLinear.cropY = cy;
+        gLinear.cropW = cw; gLinear.cropH = ch;
+    }
+
+    void set_dng_crop(float aspect) { gCropAspect = aspect; }
+
     bool write_dng_cached(const char *path) {
         std::lock_guard<std::mutex> lock(gLock);
         if (!gLinear.data) return false;
+        apply_dng_crop_locked();
         return write_dng(path, gLinear);
     }
 

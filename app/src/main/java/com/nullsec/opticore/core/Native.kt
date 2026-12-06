@@ -38,6 +38,8 @@ object Native {
 
     external fun histogram(rgba: ByteBuffer, width: Int, height: Int, bins: IntArray)
 
+    external fun setDngCrop(aspect: Float)
+
     external fun writeDng(
         path: String, ccm: FloatArray, asShotNeutral: FloatArray,
         orientation: Int, exposureSec: Double, iso: Int, model: String

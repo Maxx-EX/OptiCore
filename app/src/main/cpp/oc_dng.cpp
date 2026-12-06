@@ -192,8 +192,14 @@ namespace oc {
         const float blacklvl[3] = {0.f, 0.f, 0.f};
         ifd.push_back(e_rational(50714, blacklvl, 3));       // BlackLevel
         ifd.push_back(e_short(50829, {0, 0, (uint16_t) w, (uint16_t) h})); // ActiveArea
-        ifd.push_back(e_short(50719, {0, 0}));               // DefaultCropOrigin
-        ifd.push_back(e_short(50720, {(uint16_t) w, (uint16_t) h})); // DefaultCropSize
+        // DefaultCrop：让 DNG 打开后和 JPEG 同一个画幅。像素数据仍是整幅，
+        // 只是告诉解码器"渲染这段窗口"，不额外拷一份 70 MB。
+        const int cox = (img.cropW > 0) ? img.cropX : 0;
+        const int coy = (img.cropW > 0) ? img.cropY : 0;
+        const int cow = (img.cropW > 0) ? img.cropW : w;
+        const int coh = (img.cropW > 0) ? img.cropH : h;
+        ifd.push_back(e_short(50719, {(uint16_t) cox, (uint16_t) coy}));        // DefaultCropOrigin
+        ifd.push_back(e_short(50720, {(uint16_t) cow, (uint16_t) coh}));        // DefaultCropSize
 
         std::sort(ifd.begin(), ifd.end(),
                   [](const Entry &a, const Entry &b) { return a.tag < b.tag; });

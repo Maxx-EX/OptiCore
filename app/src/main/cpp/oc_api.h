@@ -39,6 +39,8 @@ void set_metadata(const float *colorMatrix, const float *asShotNeutral);
 
 void set_dng_meta(int orientation, double exposureSec, int iso, const char *model);
 
+void set_dng_crop(float aspect);   // 传 0 关闭裁剪
+
 bool write_dng_cached(const char *path);
 
 void stack_begin(int w, int h);

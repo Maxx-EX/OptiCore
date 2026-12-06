@@ -1154,6 +1154,9 @@ class CameraController(private val ctx: Context) {
                     270 -> 8
                     else -> 1
                 }
+                // 让 DNG 的 DefaultCrop 跟成片同一个画幅，否则 RAW 出来是满框、
+                // JPEG 是裁过的，同一张照片两个比例，后期根本对不上。
+                runCatching { Native.setDngCrop(stillAspect) }
                 Native.writeDng(
                     dng.absolutePath, camToXyz, asn,
                     orient, lastExposure / 1_000_000_000.0, lastIso,

@@ -172,6 +172,11 @@ Java_com_nullsec_opticore_core_Native_writeDng(JNIEnv *env, jobject,
 }
 
 JNIEXPORT void JNICALL
+Java_com_nullsec_opticore_core_Native_setDngCrop(JNIEnv *, jobject, jfloat aspect) {
+    oc::set_dng_crop(aspect);
+}
+
+JNIEXPORT void JNICALL
 Java_com_nullsec_opticore_core_Native_stackBegin(JNIEnv *, jobject, jint w, jint h) {
     oc::stack_begin(w, h);
 }

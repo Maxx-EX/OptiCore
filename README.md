@@ -406,6 +406,26 @@ USM 的门限原来是写死的 0.0032。晴天整档偏软，暗光又把噪声
 
 问题在色彩矩阵的语义：YUV 路径重建出来的线性数据已经是 sRGB 显示域，老代码却仍按相机原生色写 `ColorMatrix1`（`toCameraToXyz(ccm)`）。Lightroom 读进来会把 sRGB 当"相机原生"再转一次，出来的片子比 JPEG 偏得很远。现在 `LinearImage` 带 `fromYuv` 标记：来自 YUV（含堆栈/包围）的写 sRGB→XYZ 矩阵，真 CFA 的（`process_raw`）仍写相机矩阵。`AsShotNeutral` 在 YUV 路径本就近 1（neutral gains），两边对得上。
 
+## 1.20.0 变更
+
+**DNG 跟随画幅**
+
+1.19.0 留的尾巴：JPEG 按所选画幅裁了，DNG 还是传感器原始画幅，同一张照片两个比例。现在写盘时把裁切窗口写进 TIFF 的 `DefaultCropOrigin` / `DefaultCropSize`（50719 / 50720），像素数据一个字节没动——不额外交 70 MB 拷贝，后期在 Lightroom 里把裁切拉回全幅就能拿回全部信息。
+
+两个坑：
+
+一，方向码 6/8 时 DNG 里的像素还是"躺着"的（640×480 存着，显示才是 480×640），画幅比例必须取倒数。第一版在 `setDngCrop` 里就算好了裁切，那时 `set_dng_meta` 还没跑、方向码还是上一张的值，竖拍会算成横的。改成只记下画幅，真正算在 `write_dng_cached` 里、`set_dng_meta` 之后。
+
+二，宽高必须偶数对齐。不少解码器见到奇数尺寸的 LinearRaw 直接判文件非法，宁可少两个像素。
+
+验证：合成 640×480 走 `process_yuv`（keepLinear）→ `write_dng_cached`，再用 Python 解 TIFF 读标签：
+
+| 方向码 | 画幅 | DefaultCropOrigin | DefaultCropSize | 显示比例 |
+| --- | --- | --- | --- | --- |
+| 6 | 9:16 | (0, 60) | 640×360 | 0.5625 ✓ |
+| 1 | 16:9 | (0, 60) | 640×360 | 1.7778 ✓ |
+| 6 | 不裁 | (0, 0) | 640×480 | 1.3333 ✓ |
+
 ## 官网
 
 - 仓库内 `docs/` 即官网源码（纯静态，无依赖），GitHub Pages 已指向该目录

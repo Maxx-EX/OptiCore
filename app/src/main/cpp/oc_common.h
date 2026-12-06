@@ -22,6 +22,8 @@ struct LinearImage {
     int iso = 0;                // 34855
     std::string cameraModel;    // 50708 里带机型，读图软件才分得清是哪台机器
     bool fromYuv = true;        // true：数据来自 YUV 重建（已是 sRGB 显示域），不是真 CFA
+    int cropX = 0, cropY = 0;   // DefaultCrop 窗口：让 DNG 与所选画幅同框
+    int cropW = 0, cropH = 0;   // 0 表示不裁，整幅
 };
 
 // Holds the linear result of the most recent still-frame decode so that the
