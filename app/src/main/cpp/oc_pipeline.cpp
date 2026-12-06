@@ -1297,6 +1297,49 @@ namespace oc {
             }
         }
 
+        // 亮度降噪：整条管线以前只降色度，亮度噪声原样穿过去，
+        // 锐化又把它一起放大——高 ISO 的"沙"就是这么来的。
+        // 用自引导滤波（r=2，eps 跟噪声方差走）：平坦区被抹平，边缘因为
+        // 引导图自己有阶跃，几乎不会被拉过去。
+        if (tp.denoise > 0.01f && !luma.empty()) {
+            const float sigN = clampf(0.012f + 0.020f * clampf(tp.iso / 1600.f, 0.f, 2.5f),
+                                      0.012f, 0.075f);
+            std::vector<float> mI, II, mA, mB;
+            const int r = 2;
+            const float eps = (1.35f * sigN) * (1.35f * sigN);
+            box_mean_1(luma, w, h, r, mI);
+            std::vector<float> t2((size_t) w * h);
+            for (size_t i = 0; i < t2.size(); ++i) t2[i] = luma[i] * luma[i];
+            box_mean_1(t2, w, h, r, II);
+            std::vector<float> va((size_t) w * h), vb((size_t) w * h);
+            for (size_t i = 0; i < va.size(); ++i) {
+                const float var = II[i] - mI[i] * mI[i];
+                va[i] = var / (var + eps);
+                vb[i] = mI[i] - va[i] * mI[i];
+            }
+            box_mean_1(va, w, h, r, mA);
+            box_mean_1(vb, w, h, r, mB);
+            const float blend = clampf(tp.denoise, 0.f, 1.f) * 0.92f;
+            for (int y = 0; y < h; ++y) {
+                uint8_t *drow = rgba + (size_t) y * w * 4;
+                for (int x = 0; x < w; ++x) {
+                    const size_t i = (size_t) y * w + x;
+                    float gd = mA[i] * luma[i] + mB[i];
+                    if (gd < 0.f) gd = 0.f; else if (gd > 1.f) gd = 1.f;
+                    const float nl = luma[i] + (gd - luma[i]) * blend;
+                    const float dl = nl - luma[i];
+                    luma[i] = nl;
+                    if (dl != 0.f) {
+                        const int dv = (int) (dl * 255.f);
+                        for (int c = 0; c < 3; ++c) {
+                            int v = drow[x * 4 + c] + dv;
+                            drow[x * 4 + c] = (uint8_t) (v < 0 ? 0 : (v > 255 ? 255 : v));
+                        }
+                    }
+                }
+            }
+        }
+
         if (!luma.empty()) {
             // 亮度噪声：8 像素跨距的拉普拉斯中位数。跨距大一点，真细节不容易被算成噪声。
             float sigY = 0.f;
@@ -1441,11 +1484,14 @@ namespace oc {
                     // 中尺度：只补偿"该实但被雾/降噪摊平"的层次，强度只有细层的三成
                     if (!midBlur.empty()) {
                         const float hm = luma[i] - midBlur[i];
-                        float am = fabsf(hm) - thr * 2.2f;
+                        // 远景的细节主要落在这一层：细纹理有几个像素宽，
+                        // 在 1/4 尺度上还看得出来。门槛放到 thr*1.3，
+                        // 让"看得见但很淡"的远处纹理也能被提起来。
+                        float am = fabsf(hm) - thr * 1.30f;
                         if (am > 0.f) {
-                            float dmid = copysignf(am, hm) * amt * 0.32f * lw;
-                            if (dmid > 0.05f) dmid = 0.05f;
-                            if (dmid < -0.05f) dmid = -0.05f;
+                            float dmid = copysignf(am, hm) * amt * 0.45f * lw;
+                            if (dmid > 0.06f) dmid = 0.06f;
+                            if (dmid < -0.06f) dmid = -0.06f;
                             detail += dmid;
                         }
                     }
@@ -1458,11 +1504,16 @@ namespace oc {
                         const float fsy = clampf((y + 0.5f) * 0.0625f - 0.5f, 0.f, fh - 1.001f);
                         const float lb = bilin_f(smallFar, fw, fh, fsx, fsy);
                         const float hf = luma[i] - lb;
-                        float af = fabsf(hf) - thr * 3.0f;
+                        float af = fabsf(hf) - thr * 1.8f;
                         if (af > 0.f) {
-                            float dfar = copysignf(af, hf) * amt * 0.90f * (1.f - 0.85f * edgeW);
-                            if (dfar > 0.045f) dfar = 0.045f;
-                            if (dfar < -0.045f) dfar = -0.045f;
+                            // 纹理门：局部反差落在"细碎纹理"的区间时才是远景，
+                            // 极平坦处（纯墙面/天空）不加，真边缘交给 edgeW 收。
+                            const float texW = clampf((rng - 0.010f) / 0.05f, 0.f, 1.f)
+                                             * (1.f - clampf((rng - 0.20f) / 0.12f, 0.f, 1.f));
+                            float dfar = copysignf(af, hf) * amt * (0.90f + 0.55f * texW) * (1.f - 0.85f * edgeW);
+                            float fcap = 0.045f + 0.025f * texW;
+                            if (dfar > fcap) dfar = fcap;
+                            if (dfar < -fcap) dfar = -fcap;
                             detail += dfar;
                         }
                     }

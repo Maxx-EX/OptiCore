@@ -1,15 +1,15 @@
 {
-  "versionCode": 49,
-  "versionName": "1.25.0",
+  "versionCode": 50,
+  "versionName": "1.26.0",
   "date": "2026-12-06",
   "size": "3.5 MB",
-  "apk": "https://aka.doubaocdn.com/s/O45vVQrgOM",
+  "apk": "https://aka.doubaocdn.com/s/IVc5F1fctD",
   "notes": [
-    "远景解析再提一档：远景细节 1.52×→1.78×，硬边过冲 27→3 级",
-    "锐化加邻域极值钳制：只在真边缘生效，光晕从构造上被挡掉",
-    "托盘撤掉人像/色调两个重复入口，各项只在设置面板有一份",
-    "分辨率/取景清晰度/处理域并成一段「画质」",
-    "菜单去重、修复面板闪退（前两版）"
+    "设置面板整段重写：改为清空重建，彻底断掉菜单被追加成两套的根因",
+    "删除 wrapPanelRows 事后拆装，每一行建的时候就套好横向滚动",
+    "远景解析再提：细纹理带加权，远景纹理 1.04×→1.29×（低反差远景 1.38×）",
+    "硬边过冲不变，平坦区噪声仅 +0.15 级",
+    "面板段序固定：外观/画幅/人像/色调/画质/多帧/取景辅助/稳定性/关于"
   ],
-  "source": "https://aka.doubaocdn.com/s/MWDEZ1axmz"
+  "source": "https://aka.doubaocdn.com/s/2srxs9UNxs"
 }

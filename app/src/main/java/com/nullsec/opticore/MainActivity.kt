@@ -991,289 +991,259 @@ class MainActivity : Activity() {
     }
 
 
-    /**
-     * 重建设置面板。以前各处都是 removeAllViews + buildPanel 直接来一遍，
-     * ScrollView 会跟着内容重建跳到末尾，看起来就像"菜单缩到最下面去了"。
-     * 这里把滚动位置记下来，重建完再放回去。
-     */
+    // ------------------------------------------------------------ 设置面板
+    //
+    // 重写原因：以前 buildPanel 只"往上加"，rebuild 时不清空，于是每点一次开关
+    // 整张菜单就多出一份——截图里"收起面板"会在列表中间再冒出来一次，就是它。
+    // 还有 wrapPanelRows：先把子视图全摘下来，再包一层横向滚动塞回去，
+    // 顺序、padding 全靠运气。
+    //
+    // 现在只有一条路：refreshPanel() 清空 → buildPanel() 从零建一遍。
+    // 每一行在创建时就套好滚动层，不再事后拆装。
+
+    /** 重建面板并留在原来的滚动位置。 */
     private fun rebuildPanel() {
         val y = panelScroll.scrollY
+        panel.removeAllViews()
         buildPanel()
         panelScroll.post { panelScroll.scrollTo(0, y) }
     }
 
+    /** 一段：小标题 + 纵向内容。段名进索引用，托盘/其它地方可以跳过来。 */
+    private fun section(name: String, body: LinearLayout.() -> Unit) {
+        val t = sectionTitle(name)
+        secIndex[name] = t
+        panel.addView(t)
+        panel.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            body()
+        })
+    }
+
+    /** 横向一排 chip：放不下就横向滚，不压成两行字。 */
+    private fun LinearLayout.chipsRow(build: LinearLayout.() -> Unit) {
+        val r = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            build()
+        }
+        addView(HorizontalScrollView(this@MainActivity).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(r, ViewGroup.LayoutParams(-2, -2))
+        }, LinearLayout.LayoutParams(-1, -2))
+    }
+
+    /** 单个现成视图也套一层横向滚动（choiceRow 这类自己就是一行的）。 */
+    private fun LinearLayout.scrolledRow(v: View) {
+        addView(HorizontalScrollView(this@MainActivity).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(v, ViewGroup.LayoutParams(-2, -2))
+        }, LinearLayout.LayoutParams(-1, -2))
+    }
+
+    private fun hintLine(text: String) = TextView(this).apply {
+        this.text = text
+        setTextColor(Look.p.textSoft)
+        textSize = 9.5f
+        setPadding(dp(16), dp(2), dp(16), dp(4))
+        setLineSpacing(dp(2).toFloat(), 1f)
+    }
+
     private fun buildPanel() {
         secIndex.clear()
+
+        // 头部：两个动作，不参与滚动逻辑，永远在第一位。
         val headRow = row()
         headRow.addView(actionChip("收起面板") { togglePanel() })
         headRow.addView(actionChip("专业面板") { openPro() })
         panel.addView(headRow)
-        // 这里只放"不常改"的东西。曝光、ISO、快门、对焦、白平衡、降噪、
-        // 锐化、雾天、多帧这些拍摄时随手要动的，全在专业面板里，不在这儿重复一遍。
-        panel.addView(TextView(this).apply {
-            text = "曝光 / ISO / 快门 / 对焦 / 白平衡 / 降噪 / 锐化 / 雾天 / 多帧 → 专业面板"
-            setTextColor(Look.p.textSoft)
-            textSize = 9.5f
-            setPadding(dp(16), dp(2), dp(16), dp(4))
-            setOnClickListener { openPro() }
-        })
 
-        panel.addView(sectionTitle("外观"))
-        val lookRow = row()
-        lookRow.addView(lookChip("深色", true))
-        lookRow.addView(lookChip("浅色", false))
-        panel.addView(lookRow)
+        panel.addView(hintLine("曝光 / ISO / 快门 / 对焦 / 白平衡 / 降噪 / 锐化 / 雾天 / 多帧 → 专业面板")
+            .apply { setOnClickListener { openPro() } })
 
-        panel.addView(sectionTitle("画幅"))
-        panel.addView(choiceRow(listOf("自适应", "9:16", "16:9", "4:3", "1:1"), aspectMode) { i ->
-            aspectMode = i
-            applyAspect()
-            refreshStatus()
-            toast("画幅：" + aspectLabel())
-        })
-
-        panel.addView(sectionTitle("人像").also { secIndex["人像"] = it })
-        // 档位换成滑杆：0–100 连续调，松手才落盘。拖动时只更新预览，
-        // 不然每动一格就 refreshStatus，状态行会跳。
-        val beautyPct = TextView(this).apply {
-            text = if (beauty < 0.005f) "关" else Math.round(beauty * 100).toString() + "%"
-            setTextColor(if (beauty < 0.005f) Look.p.textSoft else Look.p.accent)
-            textSize = 12f
-            gravity = android.view.Gravity.END
-            minWidth = dp(44)
-        }
-        val bRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = android.view.Gravity.CENTER_VERTICAL
-            setPadding(dp(16), 0, dp(16), 0)
-        }
-        bRow.addView(TextView(this).apply {
-            text = "强度"
-            setTextColor(Look.p.text)
-            textSize = 13f
-        })
-        val bSlide = LineSlider(this).apply {
-            min = 0f
-            max = 1f
-            value = beauty
-            refreshColors()
-            onMove = { v ->
-                beauty = v.coerceIn(0f, 1f)
-                beautyPct.text = if (beauty < 0.005f) "关" else Math.round(beauty * 100).toString() + "%"
-                beautyPct.setTextColor(if (beauty < 0.005f) Look.p.textSoft else Look.p.accent)
-                beautyChip?.let { c ->
-                    c.text = "美化 " + Math.round(beauty * 100) + "%"
-                    paintToggle(c, beauty > 0.05f)
-                }
-                applyLook()
+        section("外观") {
+            chipsRow {
+                addView(lookChip("深色", true))
+                addView(lookChip("浅色", false))
             }
-            onCommit = {
+        }
+
+        section("画幅") {
+            scrolledRow(choiceRow(listOf("自适应", "9:16", "16:9", "4:3", "1:1"), aspectMode) { i ->
+                aspectMode = i
+                applyAspect()
                 refreshStatus()
-                toast(if (beauty < 0.005f) "美颜已关闭" else "美颜：" + Math.round(beauty * 100) + "%")
-            }
+                toast("画幅：" + aspectLabel())
+            })
         }
-        bRow.addView(bSlide, LinearLayout.LayoutParams(0, dp(34), 1f))
-        bRow.addView(beautyPct)
-        panel.addView(bRow)
 
-        // 这四项以前在托盘上，跟专业参数、设置面板三处并存，功能重复且占屏。
-        // 现在只在人像这一段里，用同一种滑杆写法。
-        panel.addView(sliderRow("肤色", -1f, 1f, skinWarm) { v ->
-            skinWarm = v
-            paintPortrait(); applyLook()
-        })
-        panel.addView(sliderRow("柔光", 0f, 1f, softGlow) { v ->
-            softGlow = v
-            paintPortrait(); applyLook()
-        })
-        panel.addView(sliderRow("暗角", 0f, 1f, vig) { v ->
-            vig = v
-            paintPortrait(); applyLook()
-        })
-        panel.addView(sliderRow("虚化", 0f, 1f, bokeh) { v ->
-            bokeh = v
-            paintPortrait()
-            applyLook()
-        })
-
-        panel.addView(sectionTitle("色调").also { secIndex["色调"] = it })
-        val flRow = row()
-        Presets.all.forEach { p ->
-            val cv = chip(p.label) {
-                presetId = p.id
-                customLut = null
-                applyPreset()
-                rebuildPanel()
-                toast("滤镜：" + p.label)
-            }
-            paintToggle(cv, customLut == null && presetId == p.id)
-            flRow.addView(cv)
-        }
-        panel.addView(flRow)
-
-        panel.addView(sectionTitle("相机稳定性"))
-        val cfgRow = row()
-        cfgRow.addView(chip("当前降档 " + getSharedPreferences("opticore", Context.MODE_PRIVATE)
-            .getInt("cfg_level", 0)) { toast("档位会随相机报错自动上升") })
-        cfgRow.addView(chip("复位配置") {
-            controller?.resetConfigLevel()
-            getSharedPreferences("opticore", Context.MODE_PRIVATE).edit().putInt("cfg_level", 0).apply()
-            toast("配置已复位，正在重开相机")
-            recreate()
-        })
-        panel.addView(cfgRow)
-
-        // 分辨率、取景清晰度、处理域本来是三个段，说的都是"这张图有多大、多清楚"，
-        // 找一个 4:3 还是 16:9 要滚三段。并成一段，从上到下的顺序就是出片链路：
-        // 尺寸 → 取景用多大流 → 存什么格式 → 要不要动态范围。
-        panel.addView(sectionTitle("画质").also { secIndex["画质"] = it })
-        val sizes = caps?.let { Capabilities.resolutionChoices(it, rawMode) } ?: emptyList()
-        val resLabels = sizes.map {
-            String.format("%.0f", it.width * it.height / 1_000_000.0) + "MP"
-        }
-        panel.addView(choiceRow(resLabels, sizeIndex) { i ->
-            sizeIndex = i
-            controller?.reconfigure(sizes[i], rawMode)
-            refreshStatus()
-            toast("分辨率：" + resLabels[i])
-        })
-
-        val pvRow = row()
-        val hiChip = chip("取景 高清") { setHiPreview(true) }
-        paintToggle(hiChip, hiPreview)
-        val loChip = chip("取景 省电") { setHiPreview(false) }
-        paintToggle(loChip, !hiPreview)
-        pvRow.addView(hiChip)
-        pvRow.addView(loChip)
-        panel.addView(pvRow)
-
-        val domainRow = row()
-        domainRow.addView(toggle("RAW16", rawMode) { on ->
-            // RAW16 与 DNG 直出是两条互斥分支：一条只留传感器原始数据，
-            // 一条把管线结果封进 DNG。同时开等于让自己打架。
-            if (on) wantDng = false
-            toggleRaw(on)
-            rebuildPanel()
-        })
-        domainRow.addView(toggle("DNG 直出", wantDng) { on ->
-            if (on && !rawMode) toggleRaw(true)
-            wantDng = on
-            rebuildPanel()
-        })
-        listOf(0f, 0.35f, 0.7f).forEach { v ->
-            domainRow.addView(toggle(
-                if (v == 0f) "动态 关" else "动态 " + Math.round(v * 100) + "%", shadow == v
-            ) {
-                shadow = v
+        section("人像") {
+            addView(sliderRow("强度", 0f, 1f, beauty) { v ->
+                beauty = v.coerceIn(0f, 1f)
+                beautyChip?.text = if (beauty < 0.005f) "人像 关" else "人像 " + Math.round(beauty * 100) + "%"
                 applyLook()
-                if (v > 0.01f) toast("动态范围是成片算法，取景里不预演；低反差场景会自动收增益")
-                rebuildPanel()
+            })
+            addView(sliderRow("肤色", -1f, 1f, skinWarm) { v ->
+                skinWarm = v; applyLook()
+            })
+            addView(sliderRow("柔光", 0f, 1f, softGlow) { v ->
+                softGlow = v; applyLook()
+            })
+            addView(sliderRow("暗角", 0f, 1f, vig) { v ->
+                vig = v; applyLook()
+            })
+            addView(sliderRow("虚化", 0f, 1f, bokeh) { v ->
+                bokeh = v; applyLook()
             })
         }
-        panel.addView(domainRow)
-        if (wantDng) {
-            panel.addView(TextView(this).apply {
-                text = "DNG 按当前画幅裁切，与 JPEG 同框：像素数据仍是整幅，只在文件里写了裁切窗口，所以体积不变、后期随时能拉回全幅。"
-                setTextColor(Look.p.textSoft)
-                textSize = 10f
-                setPadding(dp(16), dp(2), dp(16), dp(2))
-                setLineSpacing(dp(2).toFloat(), 1f)
-            })
-        }
 
-        panel.addView(sectionTitle("多帧堆栈"))
-        val frameRow = choiceRow(listOf("1F", "3F", "5F", "夜景 8F"),
-            when (frames) { 3 -> 1; 5 -> 2; 8 -> 3; else -> 0 }
-        ) { i ->
-            frames = listOf(1, 3, 5, 8)[i]
-            if (frames == 8) toast(
-                if (controller?.hdr == true) "夜景 + HDR：8 帧三档曝光轮转，约 4 秒"
-                else "夜景：8 帧合成，约 4 秒，手别动"
-            )
-        }
-        val hdrOn = controller?.hdr == true
-        val hdrBtn = toggle("HDR 包围", hdrOn) {
-            val c = controller ?: return@toggle
-            c.hdr = !c.hdr
-            if (c.hdr && frames < 3) frames = 3
-            rebuildPanel()
-            toast(if (c.hdr) "HDR 包围：−1.5 / 0 / +1.5 EV 三帧融合" else "HDR 包围已关闭")
-        }
-        frameRow.addView(hdrBtn)
-        panel.addView(frameRow)
-        if (hdrOn) {
-            val hdrHint = TextView(this).apply {
-                text = "逆光、窗边、灯下开启。帧数 ≥3 时按 −1.5 / 0 / +1.5 循环分组，同曝光帧互相压噪。运动掩膜会挡掉帧间变化的区域：路上的车不会重影，静止的背景照样压噪。"
-                setTextColor(Look.p.textSoft)
-                textSize = 10f
-                setPadding(dp(16), dp(2), 0, 0)
-            }
-            panel.addView(hdrHint)
-        }
-
-        panel.addView(sectionTitle("取景辅助"))
-        val auxRow = row()
-        auxRow.addView(toggle("三分", gridMode == 1) {
-            gridMode = if (gridMode == 1) 0 else 1
-            overlay.gridMode = gridMode
-        })
-        auxRow.addView(toggle("假色", false) { on ->
-            falseColor = on
-            preview.falseColor = on
-        })
-        panel.addView(auxRow)
-
-        val ioRow = row()
-        ioRow.addView(toggle("导入 .cube", false) { pickLut() })
-        ioRow.addView(toggle("场景自适应", adaptive) { on ->
-            adaptive = on
-            if (!on) {
-                preview.saturation = 1f
-                preview.contrast = 0f
-                preview.temp = 0f
-                preview.clarity = 0f
-                stillSat = 1f
-                stillCon = 0f
-                stillTemp = 0f
-            } else {
-                applyPreset()
-            }
-        })
-        ioRow.addView(toggle("方向 +90", false) {
-            rotOffset = (rotOffset + 90) % 360
-            applyProfile()
-            toast("预览方向补偿 $rotOffset°")
-        })
-        ioRow.addView(toggle("照片方向", false) {
-            photoRot = (photoRot + 90) % 360
-            controller?.photoRotOffset = photoRot
-            controller?.updateRepeating()
-            toast("照片方向 +$photoRot°")
-        })
-        ioRow.addView(actionChip("检查更新") { checkUpdate(true) })
-        ioRow.addView(actionChip("关于") { showAbout() })
-        panel.addView(ioRow)
-        wrapPanelRows()
-    }
-
-    /**
-     * 面板里的横向行统一装进 HorizontalScrollView。
-     * 之前直接塞进 LinearLayout，横屏窄栏放不下就把最后几个 chip 压成竖排文字。
-     */
-    private fun wrapPanelRows() {
-        val kids = ArrayList<View>()
-        for (i in 0 until panel.childCount) kids.add(panel.getChildAt(i))
-        panel.removeAllViews()
-        for (v in kids) {
-            if (v is LinearLayout) {
-                val sc = HorizontalScrollView(this).apply {
-                    isHorizontalScrollBarEnabled = false
-                    addView(v, ViewGroup.LayoutParams(-2, -2))
+        section("色调") {
+            chipsRow {
+                Presets.all.forEach { p ->
+                    val cv = chip(p.label) {
+                        presetId = p.id
+                        customLut = null
+                        applyPreset()
+                        rebuildPanel()
+                        toast("色调：" + p.label)
+                    }
+                    paintToggle(cv, customLut == null && presetId == p.id)
+                    addView(cv)
                 }
-                panel.addView(sc, LinearLayout.LayoutParams(-1, -2))
-            } else {
-                panel.addView(v)
+                addView(toggle("导入 .cube", false) { pickLut() })
+                addView(toggle("场景自适应", adaptive) { on ->
+                    adaptive = on
+                    if (!on) {
+                        preview.saturation = 1f
+                        preview.contrast = 0f
+                        preview.temp = 0f
+                        preview.clarity = 0f
+                        stillSat = 1f
+                        stillCon = 0f
+                        stillTemp = 0f
+                    } else {
+                        applyPreset()
+                    }
+                })
             }
+        }
+
+        // 画质：一条出片链路，从上到下就是"多大 → 取景用多大流 → 存成什么 → 动态范围"
+        section("画质") {
+            val sizes = caps?.let { Capabilities.resolutionChoices(it, rawMode) } ?: emptyList()
+            val labels = sizes.map { String.format("%.0f", it.width * it.height / 1_000_000.0) + "MP" }
+            scrolledRow(choiceRow(labels, sizeIndex) { i ->
+                sizeIndex = i
+                controller?.reconfigure(sizes[i], rawMode)
+                refreshStatus()
+                toast("分辨率：" + labels[i])
+            })
+            chipsRow {
+                val hi = chip("取景 高清") { setHiPreview(true) }
+                paintToggle(hi, hiPreview)
+                val lo = chip("取景 省电") { setHiPreview(false) }
+                paintToggle(lo, !hiPreview)
+                addView(hi)
+                addView(lo)
+            }
+            chipsRow {
+                addView(toggle("RAW16", rawMode) { on ->
+                    if (on) wantDng = false
+                    toggleRaw(on)
+                    rebuildPanel()
+                })
+                addView(toggle("DNG 直出", wantDng) { on ->
+                    if (on && !rawMode) toggleRaw(true)
+                    wantDng = on
+                    rebuildPanel()
+                })
+                listOf(0f, 0.35f, 0.7f).forEach { v ->
+                    addView(toggle(
+                        if (v == 0f) "动态 关" else "动态 " + Math.round(v * 100) + "%", shadow == v
+                    ) {
+                        shadow = v
+                        applyLook()
+                        if (v > 0.01f) toast("动态范围是成片算法，取景里不预演；低反差场景会自动收增益")
+                        rebuildPanel()
+                    })
+                }
+            }
+            if (wantDng) {
+                addView(hintLine("DNG 按当前画幅裁切，与 JPEG 同框：像素仍是整幅，只在文件里写裁切窗口，体积不变、后期能拉回全幅。")
+                    .apply { setPadding(dp(16), dp(2), dp(16), dp(2)) })
+            }
+        }
+
+        section("多帧堆栈") {
+            chipsRow {
+                val fp = choiceRow(listOf("1F", "3F", "5F", "夜景 8F"),
+                    when (frames) { 3 -> 1; 5 -> 2; 8 -> 3; else -> 0 }
+                ) { i ->
+                    frames = listOf(1, 3, 5, 8)[i]
+                    if (frames == 8) toast(
+                        if (controller?.hdr == true) "夜景 + HDR：8 帧三档曝光轮转，约 4 秒"
+                        else "夜景：8 帧合成，约 4 秒，手别动"
+                    )
+                }
+                addView(fp)
+                addView(toggle("HDR 包围", controller?.hdr == true) {
+                    val c = controller ?: return@toggle
+                    c.hdr = !c.hdr
+                    if (c.hdr && frames < 3) frames = 3
+                    rebuildPanel()
+                    toast(if (c.hdr) "HDR 包围：−1.5 / 0 / +1.5 EV 三帧融合" else "HDR 包围已关闭")
+                })
+            }
+            if (controller?.hdr == true) {
+                addView(hintLine("逆光、窗边、灯下开启。帧数 ≥3 时按 −1.5 / 0 / +1.5 循环分组，同曝光帧互相压噪。运动掩膜会挡掉帧间变化的区域：路上的车不会重影，静止的背景照样压噪。")
+                    .apply { setPadding(dp(16), dp(2), 0, 0) })
+            }
+        }
+
+        section("取景辅助") {
+            chipsRow {
+                addView(toggle("三分", gridMode == 1) {
+                    gridMode = if (gridMode == 1) 0 else 1
+                    this@MainActivity.overlay.gridMode = gridMode
+                })
+                addView(toggle("假色", false) { on ->
+                    falseColor = on
+                    preview.falseColor = on
+                })
+            }
+        }
+
+        section("相机稳定性") {
+            chipsRow {
+                addView(chip("当前降档 " + getSharedPreferences("opticore", Context.MODE_PRIVATE)
+                    .getInt("cfg_level", 0)) { toast("档位会随相机报错自动上升") })
+                addView(chip("复位配置") {
+                    controller?.resetConfigLevel()
+                    getSharedPreferences("opticore", Context.MODE_PRIVATE).edit()
+                        .putInt("cfg_level", 0).apply()
+                    toast("配置已复位，正在重开相机")
+                    recreate()
+                })
+                addView(toggle("方向 +90", false) {
+                    rotOffset = (rotOffset + 90) % 360
+                    applyProfile()
+                    toast("预览方向补偿 $rotOffset°")
+                })
+                addView(toggle("照片方向", false) {
+                    photoRot = (photoRot + 90) % 360
+                    controller?.photoRotOffset = photoRot
+                    controller?.updateRepeating()
+                    toast("照片方向 +$photoRot°")
+                })
+            }
+        }
+
+        section("关于") {
+            chipsRow {
+                addView(actionChip("检查更新") { checkUpdate(true) })
+                addView(actionChip("关于 OptiCore") { showAbout() })
+            }
+            addView(hintLine("無定工作室 · Null Sector · Apache-2.0")
+                .apply { setPadding(dp(16), dp(6), dp(16), dp(10)) })
         }
     }
 
