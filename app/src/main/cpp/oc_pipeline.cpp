@@ -978,11 +978,28 @@ namespace oc {
                 ng = tone_map(ng * ex, tp.contrast);
                 nb = tone_map(nb * ex, tp.contrast);
 
+                // 肤色保护：重预设最容易把脸推成橙红块。判断很简单——
+                // R 最大、G 居中、B 最小，且红绿差落在肤色区间里，就是一个软权重。
+                // 权重范围内饱和度按 60% 折回中性，皮肤不会跟着墙一起烧起来。
+                float skinW = 0.f;
+                {
+                    const float sum = nr + ng + nb + 1e-6f;
+                    const float rg = nr - ng;
+                    const float gb = ng - nb;
+                    if (rg > 0.012f && gb > 0.004f && (nr / sum) > 0.34f && (nr / sum) < 0.58f) {
+                        skinW = clampf((rg - 0.012f) / 0.05f, 0.f, 1.f)
+                              * clampf((0.58f - nr / sum) / 0.10f, 0.f, 1.f)
+                              * clampf(gb / 0.02f, 0.f, 1.f);
+                        skinW *= 0.95f;
+                    }
+                }
+
                 if (tp.saturation != 1.f) {
+                    const float sat = tp.saturation + (1.f - tp.saturation) * 0.55f * skinW;
                     float yl = luma709(nr, ng, nb);
-                    nr = yl + (nr - yl) * tp.saturation;
-                    ng = yl + (ng - yl) * tp.saturation;
-                    nb = yl + (nb - yl) * tp.saturation;
+                    nr = yl + (nr - yl) * sat;
+                    ng = yl + (ng - yl) * sat;
+                    nb = yl + (nb - yl) * sat;
                 }
 
                 // 高光去色：三个通道各自走曲线，剪裁点不一样，屋檐与天空交界会泛青、泛紫。
@@ -998,6 +1015,19 @@ namespace oc {
                         ng += (yh - ng) * k;
                         nb += (yh - nb) * k;
                     }
+                }
+
+                // 高光肩部：0.90 以上不再线性冲顶，改用指数收敛逼近 1.0。
+                // 屋檐、天空这类接近过曝的区域能留住一层渐变，而不是一刀切成白块。
+                {
+                    const float knee = 0.90f;
+                    auto shoulder = [knee](float v) {
+                        if (v <= knee) return v;
+                        return knee + (1.f - knee) * (1.f - expf(-(v - knee) / (1.f - knee) * 2.4f));
+                    };
+                    nr = shoulder(nr);
+                    ng = shoulder(ng);
+                    nb = shoulder(nb);
                 }
 
                 if (tp.lut) {
