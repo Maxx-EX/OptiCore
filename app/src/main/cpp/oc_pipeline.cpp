@@ -1460,19 +1460,33 @@ namespace oc {
                         const float hf = luma[i] - lb;
                         float af = fabsf(hf) - thr * 3.0f;
                         if (af > 0.f) {
-                            float dfar = copysignf(af, hf) * amt * 0.55f * (1.f - 0.85f * edgeW);
-                            if (dfar > 0.030f) dfar = 0.030f;
-                            if (dfar < -0.030f) dfar = -0.030f;
+                            float dfar = copysignf(af, hf) * amt * 0.90f * (1.f - 0.85f * edgeW);
+                            if (dfar > 0.045f) dfar = 0.045f;
+                            if (dfar < -0.045f) dfar = -0.045f;
                             detail += dfar;
                         }
                     }
                     // 允许的加强量：跟局部反差成正比（平坦区按比例也就小），
                     // 再乘一个随边缘强度下降的系数——这正是"远景能提、硬边不出白线"。
-                    float cap = (0.010f + 0.55f * rng) * (1.f - 0.78f * edgeW);
-                    if (cap > 0.075f) cap = 0.075f;
+                    float cap = (0.010f + 0.62f * rng) * (1.f - 0.78f * edgeW);
+                    if (cap > 0.085f) cap = 0.085f;
                     if (cap < 0.004f) cap = 0.004f;
                     if (detail > cap) detail = cap;
                     if (detail < -cap) detail = -cap;
+                    // 终极防线：结果不许越过邻域极值太多。
+                    // 光晕的本质就是"加完之后比周围最亮还亮"，直接把它夹回邻域范围，
+                    // 白边/黑边从构造上就不可能出现——这样前面才敢把增益开大。
+                    // 只在"真边缘"上启用：平坦区的细纹理本来就贴着邻域极值，
+                    // 一夹就把细节按死（远景 RMS 会从 1.70 掉到 1.30），
+                    // 而那里的加锐根本不会产生光晕。
+                    if (edgeW > 0.55f) {
+                        const float allow = 0.006f + 0.05f * rng;
+                        float nv = luma[i] + detail;
+                        const float lo2 = mn - allow, hi2 = mx + allow;
+                        if (nv > hi2) nv = hi2;
+                        if (nv < lo2) nv = lo2;
+                        detail = nv - luma[i];
+                    }
                     int dr = (int) (detail * 255.f);
                     tmp[i] = luma[i];
                     uint8_t *p = rgba + ((size_t) y * w + x) * 4;

@@ -78,7 +78,7 @@ class MainActivity : Activity() {
     private lateinit var hist: HistogramView
     private lateinit var arc: ArcSliderView
     private lateinit var status: TextView
-    private lateinit var presetChip: TextView
+    private var presetChip: TextView? = null   // 托盘已撤掉色调 chip，色调只在面板
     private lateinit var panel: LinearLayout
     private var proPanel: ProPanel? = null
     private lateinit var about: AboutView
@@ -109,9 +109,9 @@ class MainActivity : Activity() {
     private lateinit var flashBtn: FlashIcon
     private lateinit var gearBtn: GearIcon
     private lateinit var topDock: LinearLayout
-    private lateinit var portraitScroll: HorizontalScrollView
-    private lateinit var portraitRow: LinearLayout
-    private lateinit var beautyChip: TextView
+    private var portraitScroll: HorizontalScrollView? = null
+    private var portraitRow: LinearLayout? = null
+    private var beautyChip: TextView? = null
     private lateinit var flipBtn: FlipIcon
     private var flash = 0
     private var compact = false
@@ -499,24 +499,8 @@ class MainActivity : Activity() {
             topMargin = dp(96)
         })
 
-        portraitRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(dp(14), dp(2), dp(14), dp(2))
-            visibility = View.GONE
-        }
-        portraitScroll = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            visibility = View.GONE
-            addView(portraitRow, ViewGroup.LayoutParams(-2, -2))
-        }
-        deck.addView(portraitScroll, LinearLayout.LayoutParams(-1, -2))
-        // 人像这五项（美颜/肤色/柔光/暗角/虚化）以前一整套躺在托盘里，
-        // 和设置面板里的人像段互相重复。托盘只留一个入口，显示当前强度，
-        // 点它打开面板并滚到人像段——一个参数只有一个家。
-        beautyChip = chip("人像 40%") { openSettingsAt("人像") }
-        portraitRow.addView(beautyChip, LinearLayout.LayoutParams(-2, -2))
-        paintPortrait()
+        // 托盘不再挂人像、色调入口：这两个各自只在设置面板里有一份，
+        // 托盘上再放一个跳转入口，本质还是同一个菜单的第二张脸。
 
         modeBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -556,9 +540,6 @@ class MainActivity : Activity() {
             }
         }
         leftGroup.addView(thumb, LinearLayout.LayoutParams(dp(42), dp(42)))
-        // 色调也不再在托盘上循环：点一下进面板去选，托盘只显示当前是什么
-        presetChip = chip("NEUTRAL") { openSettingsAt("色调") }
-        leftGroup.addView(presetChip, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
         actionRow.addView(leftGroup, LinearLayout.LayoutParams(0, -2, 1f))
 
         shutterBtn = ShutterButton(this, { onShutter() }, { onBurst() })
@@ -1080,8 +1061,10 @@ class MainActivity : Activity() {
                 beauty = v.coerceIn(0f, 1f)
                 beautyPct.text = if (beauty < 0.005f) "关" else Math.round(beauty * 100).toString() + "%"
                 beautyPct.setTextColor(if (beauty < 0.005f) Look.p.textSoft else Look.p.accent)
-                beautyChip.text = "美化 " + Math.round(beauty * 100) + "%"
-                paintToggle(beautyChip, beauty > 0.05f)
+                beautyChip?.let { c ->
+                    c.text = "美化 " + Math.round(beauty * 100) + "%"
+                    paintToggle(c, beauty > 0.05f)
+                }
                 applyLook()
             }
             onCommit = {
@@ -1379,7 +1362,7 @@ class MainActivity : Activity() {
     private fun applyPreset() {
         val lut = customLut ?: Presets.lutFor(presetId)
         preview.setLut(lut)
-        presetChip.text = customLut?.let { "CUSTOM" } ?: Presets.labelOf(presetId)
+        presetChip?.text = customLut?.let { "CUSTOM" } ?: Presets.labelOf(presetId)
     }
 
     private fun cyclePreset() {
@@ -1417,7 +1400,7 @@ class MainActivity : Activity() {
             } else {
                 customLut = lut
                 preview.setLut(lut)
-                presetChip.text = "CUSTOM"
+                presetChip?.text = "CUSTOM"
                 toast("LUT 已载入")
             }
         }
@@ -1446,7 +1429,7 @@ class MainActivity : Activity() {
         mode = m
         styleModeBar()
         chipsRow.visibility = if (m == Mode.PRO) View.VISIBLE else View.GONE
-        portraitScroll.visibility = if (m == Mode.PORTRAIT) View.VISIBLE else View.GONE
+        portraitScroll?.visibility = if (m == Mode.PORTRAIT) View.VISIBLE else View.GONE
         if (m == Mode.PORTRAIT && frames < 3) frames = 3
         hist.visibility = if (m == Mode.PRO && !compact) View.VISIBLE else View.GONE
         timer.visibility = if (m == Mode.VID) View.VISIBLE else View.GONE
@@ -1469,8 +1452,9 @@ class MainActivity : Activity() {
     }
 
     private fun paintPortrait() {
-        beautyChip.text = if (beauty < 0.005f) "人像 关" else "人像 " + Math.round(beauty * 100) + "%"
-        paintToggle(beautyChip, beauty > 0.05f)
+        val c = beautyChip ?: return
+        c.text = if (beauty < 0.005f) "人像 关" else "人像 " + Math.round(beauty * 100) + "%"
+        paintToggle(c, beauty > 0.05f)
     }
 
     /** 按模式把整组外观参数下发到取景，成片读同一组值，做到所见即所得。 */
