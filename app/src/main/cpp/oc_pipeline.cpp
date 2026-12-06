@@ -367,6 +367,26 @@ namespace oc {
         return v0 * (1.f - fy) + v1 * fy;
     }
 
+    // 8 位量化抖动：线性 16 位降到 sRGB 8 位，大面积渐变（天空、墙面、暗部）会起色带。
+    // TPDF（两个均匀分布相加）比单次均匀抖动更干净，不会把噪声堆成花纹；
+    // 幅度按 1 LSB 的三角分布，肉眼看不到颗粒，色带却断了。
+    static inline uint32_t oc_hash(uint32_t x) {
+        x ^= x >> 16;
+        x *= 0x7feb352du;
+        x ^= x >> 15;
+        x *= 0x846ca68bu;
+        x ^= x >> 16;
+        return x;
+    }
+
+    static inline float dither1(int x, int y, uint32_t salt) {
+        const uint32_t h = oc_hash((uint32_t) x * 73856093u ^ (uint32_t) y * 19349663u ^ salt);
+        const uint32_t h2 = oc_hash(h ^ 0x9e3779b9u);
+        const float u1 = (h & 0xffffu) * (1.f / 65535.f);
+        const float u2 = (h2 & 0xffffu) * (1.f / 65535.f);
+        return (u1 + u2 - 1.f) * 0.62f;   // ±0.62 LSB，三角分布
+    }
+
     struct ChromaGuide {
         int w = 0, h = 0;
         std::vector<float> cb, cr, var, yl;
@@ -786,9 +806,11 @@ namespace oc {
                 nb = clampf(nb, 0.f, 1.f);
                 if (luma.empty() == false) luma[(size_t) y * w + x] = luma709(nr, ng, nb);
 
-                drow[x * 4 + 0] = (uint8_t) (srgb_encode(nr) * 255.f + 0.5f);
-                drow[x * 4 + 1] = (uint8_t) (srgb_encode(ng) * 255.f + 0.5f);
-                drow[x * 4 + 2] = (uint8_t) (srgb_encode(nb) * 255.f + 0.5f);
+                // 三个通道共用同一次抖动偏移，色带一起断，彩色边上不会散出彩噪
+                const float dv = dither1(x, y, 0x5bd1e995u);
+                drow[x * 4 + 0] = (uint8_t) clampf(srgb_encode(nr) * 255.f + 0.5f + dv, 0.f, 255.f);
+                drow[x * 4 + 1] = (uint8_t) clampf(srgb_encode(ng) * 255.f + 0.5f + dv, 0.f, 255.f);
+                drow[x * 4 + 2] = (uint8_t) clampf(srgb_encode(nb) * 255.f + 0.5f + dv, 0.f, 255.f);
                 drow[x * 4 + 3] = 255;
             }
         }

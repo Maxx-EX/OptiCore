@@ -119,6 +119,7 @@ class MainActivity : Activity() {
     private var videoBeauty = 0.35f
     private var video4k = false
     private var hiPreview = true
+    private var stillSharpen = 0.70f
     private var skinWarm = 0.35f
     private var softGlow = 0.2f
     private var vig = 0.18f
@@ -796,6 +797,22 @@ class MainActivity : Activity() {
         lookRow.addView(lookChip("深色", true))
         lookRow.addView(lookChip("浅色", false))
         panel.addView(lookRow)
+
+        panel.addView(sectionTitle("成片锐化"))
+        val shRow = row()
+        listOf(0.35f to "轻", 0.70f to "中", 1.05f to "强").forEach { pair ->
+            val cv = chip(pair.second) {
+                stillSharpen = pair.first
+                panel.removeAllViews()
+                buildPanel()
+                wrapPanelRows()
+                panel.requestLayout()
+                toast("成片锐化：" + pair.second)
+            }
+            paintToggle(cv, Math.abs(stillSharpen - pair.first) < 0.02f)
+            shRow.addView(cv)
+        }
+        panel.addView(shRow)
 
         panel.addView(sectionTitle("取景清晰度"))
         val pvRow = row()
@@ -1491,7 +1508,7 @@ class MainActivity : Activity() {
         c.shoot(
             n, evScale,
             preview.contrast, preview.saturation, preview.temp, 0f,
-            if (mode == Mode.PORTRAIT) 0.35f else 0.55f,
+            if (mode == Mode.PORTRAIT) stillSharpen * 0.6f else stillSharpen,
             customLut ?: Presets.lutFor(presetId), wantDng,
             { msg -> ui.post { toast(msg); refreshThumb() } },
             { err -> ui.post { toast(err) } }
