@@ -684,6 +684,34 @@ namespace oc {
         }
     }
 
+    // 感知反差的粗估：把 luma 开方后分 64 桶，取 6% 与 94% 分位的跨度。
+    // 雾天、阴天的这个值会明显偏低，用它来判断"该不该放开动态增益"。
+    static float scene_contrast(const uint16_t *linear, int w, int h) {
+        int hist[64] = {0};
+        long n = 0;
+        const int step = std::max(1, std::min(w, h) / 96);
+        const float inv = 1.f / 65535.f;
+        for (int y = 0; y < h; y += step) {
+            const uint16_t *row = linear + (size_t) y * w * 3;
+            for (int x = 0; x < w; x += step) {
+                const uint16_t *p = row + (size_t) x * 3;
+                const float v = 0.2126f * p[0] * inv + 0.7152f * p[1] * inv + 0.0722f * p[2] * inv;
+                int b = (int) (sqrtf(clampf(v, 0.f, 1.f)) * 63.f);
+                if (b < 0) b = 0; else if (b > 63) b = 63;
+                hist[b]++;
+                n++;
+            }
+        }
+        if (n < 512) return 1.f;
+        const long loT = (long) (n * 0.06), hiT = (long) (n * 0.94);
+        long acc = 0;
+        int lo = 0, hi = 63;
+        for (int i = 0; i < 64; ++i) { acc += hist[i]; if (acc >= loT) { lo = i; break; } }
+        acc = 0;
+        for (int i = 0; i < 64; ++i) { acc += hist[i]; if (acc >= hiT) { hi = i; break; } }
+        return (float) (hi - lo) / 63.f;
+    }
+
     static void run_tail(const uint16_t *linear, int w, int h, const OcTail &tp,
                          uint8_t *rgba) {
         const float inv = 1.f / 65535.f;
@@ -702,10 +730,22 @@ namespace oc {
         std::vector<float> base;
         int bw = 0, bh = 0;
         float gainLut[256];
+        // 动态范围做场景自适应：低反差（雾、阴天、灰白天空）里抬阴影，
+        // 抬起来的全是噪点和灰雾，观感只会更脏。反差低于阈值就按比例收增益。
+        float shadowEff = tp.shadow;
         if (tp.shadow > 0.01f) {
+            const float con = scene_contrast(linear, w, h);
+            if (con < 0.34f) {
+                const float k = clampf(con / 0.34f, 0.f, 1.f);
+                shadowEff = tp.shadow * (0.30f + 0.70f * k);
+            }
+            if (shadowEff < 0.01f) shadowEff = 0.f;
+        }
+
+        if (shadowEff > 0.01f) {
             build_base_luma(linear, w, h, tp, base, bw, bh);
             // p 越大阴影抬得越狠；用 256 级查表替代逐像素 pow
-            const float p = -0.34f * tp.shadow;
+            const float p = -0.34f * shadowEff;
             for (int i = 0; i < 256; ++i) {
                 const float b = (i + 0.5f) / 256.f;
                 float g = powf(b, p);
@@ -1094,6 +1134,10 @@ namespace oc {
             std::vector<uint8_t> refLuma;   // 半分辨率参考帧亮度
             int hw = 0, hh = 0;
             int lastDx = 0, lastDy = 0;     // 上一帧对齐位移（全分辨率像素）
+            // 运动掩膜：以 1/4 分辨率的格子为单位记"这一格本帧动没动"，
+            // 动过的格子本帧不参与累加，等 finish 时按实际参与帧数归一。
+            std::vector<uint16_t> cnt;
+            int qw = 0, qh = 0;
         };
         StackBuf gStack;
 
@@ -1362,6 +1406,9 @@ namespace oc {
         gStack.hh = h / 2;
         gStack.lastDx = 0;
         gStack.lastDy = 0;
+        gStack.qw = w / 4;
+        gStack.qh = h / 4;
+        gStack.cnt.assign((size_t) gStack.qw * gStack.qh, 0);
     }
 
     void stack_add(const uint8_t *Y, const uint8_t *U, const uint8_t *V,
@@ -1401,12 +1448,43 @@ namespace oc {
             }
         }
 
+        // 运动掩膜：厂区路上跑车、树梢被风吹，这些地方多帧平均就是重影。
+        // 只对"帧间没怎么变"的格子做平均，动过的格子留第一帧的内容。
+        const int qw = gStack.qw, qh = gStack.qh;
+        static const int kMotionTh = 18;   // 0..255 亮度差，低于此视为噪声抖动
+        std::vector<uint8_t> moving;
+        if (qw > 0 && qh > 0 && !gStack.refLuma.empty() && gStack.refLuma.size() == curLuma.size()) {
+            moving.assign((size_t) qw * qh, 0);
+            const float cxq = qw * 0.5f, cyq = qh * 0.5f;
+            for (int y = 0; y < qh; ++y) {
+                for (int x = 0; x < qw; ++x) {
+                    int sx, sy;
+                    if (useSim) {
+                        const float px = x - cxq, py = y - cyq;
+                        sx = (int) std::lround((1.f + sa) * px - sb * py + cxq + stx * 0.25f);
+                        sy = (int) std::lround(sb * px + (1.f + sa) * py + cyq + sty * 0.25f);
+                    } else {
+                        sx = x + (dx >> 2);
+                        sy = y + (dy >> 2);
+                    }
+                    if (sx < 0 || sx >= qw || sy < 0 || sy >= qh) continue;
+                    int dv = (int) curLuma[(size_t) sy * qw + sx] - (int) gStack.refLuma[(size_t) y * qw + x];
+                    if (dv < 0) dv = -dv;
+                    if (dv > kMotionTh) moving[(size_t) y * qw + x] = 1;
+                }
+            }
+        }
+        const bool hasMask = !moving.empty();
+        const uint8_t *mbase = hasMask ? moving.data() : nullptr;
+
         const float cx = w * 0.5f, cy = h * 0.5f;
         for (int y = 0; y < h; ++y) {
             float *orow = gStack.acc.data() + (size_t) y * w * 3;
+            const uint8_t *mrow = hasMask ? (mbase + (size_t) (y >> 2) * qw) : nullptr;
             if (useSim) {
                 const float py = y - cy;
                 for (int x = 0; x < w; ++x) {
+                    if (mrow && mrow[x >> 2]) continue;
                     const float px = x - cx;
                     const float qx = (1.f + sa) * px - sb * py + cx + stx;
                     const float qy = sb * px + (1.f + sa) * py + cy + sty;
@@ -1423,6 +1501,7 @@ namespace oc {
                 const uint8_t *urow = U + (size_t) (sy >> 1) * uvStride;
                 const uint8_t *vrow = V + (size_t) (sy >> 1) * uvStride;
                 for (int x = 0; x < w; ++x) {
+                    if (mrow && mrow[x >> 2]) continue;
                     int sx = x + dx;
                     if (sx < 0) sx = 0; else if (sx >= w) sx = w - 1;
                     int ui = (sx >> 1) * uvPixelStride;
@@ -1434,6 +1513,15 @@ namespace oc {
                     orow[x * 3 + 1] += srgb_decode(G);
                     orow[x * 3 + 2] += srgb_decode(B);
                 }
+            }
+        }
+        // 记下每格真正参与了累加的帧数，finish 时按它归一
+        if (qw > 0 && qh > 0 && gStack.cnt.size() == (size_t) qw * qh) {
+            if (hasMask) {
+                for (size_t i = 0; i < gStack.cnt.size(); ++i)
+                    if (!moving[i]) gStack.cnt[i]++;
+            } else {
+                for (size_t i = 0; i < gStack.cnt.size(); ++i) gStack.cnt[i]++;
             }
         }
         gStack.n++;
@@ -1731,11 +1819,26 @@ namespace oc {
         std::lock_guard<std::mutex> lock(gLock);
         if (gStack.n <= 0 || gStack.acc.empty()) return false;
         const int w = gStack.w, h = gStack.h;
-        const float inv = 1.f / (float) gStack.n;
+        const float invAll = 1.f / (float) gStack.n;
+        const int qw = gStack.qw, qh = gStack.qh;
+        const bool hasCnt = qw > 0 && qh > 0 && gStack.cnt.size() == (size_t) qw * qh;
         std::vector<uint16_t> lin((size_t) w * h * 3);
-        for (size_t i = 0; i < lin.size(); ++i) {
-            float v = gStack.acc[i] * inv;
-            lin[i] = (uint16_t) clampf(v, 0.f, 1.f) * 65535;
+        for (int y = 0; y < h; ++y) {
+            const uint16_t *crow = hasCnt ? gStack.cnt.data() + (size_t) (y >> 2) * qw : nullptr;
+            float *arow = gStack.acc.data() + (size_t) y * w * 3;
+            uint16_t *lrow = lin.data() + (size_t) y * w * 3;
+            for (int x = 0; x < w; ++x) {
+                // 运动格只用到了第一帧，按实际帧数归一就不会被"平均"糊掉
+                float inv = invAll;
+                if (crow) {
+                    const uint16_t c = crow[x >> 2];
+                    if (c > 0) inv = 1.f / (float) c;
+                }
+                const size_t i = (size_t) x * 3;
+                lrow[i + 0] = (uint16_t) (clampf(arow[i + 0] * inv, 0.f, 1.f) * 65535.f);
+                lrow[i + 1] = (uint16_t) (clampf(arow[i + 1] * inv, 0.f, 1.f) * 65535.f);
+                lrow[i + 2] = (uint16_t) (clampf(arow[i + 2] * inv, 0.f, 1.f) * 65535.f);
+            }
         }
         run_tail(lin.data(), w, h, tp, rgba);
         if (keepLinear) cache_linear(lin.data(), w, h);

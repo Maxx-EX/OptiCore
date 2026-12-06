@@ -171,6 +171,7 @@ class MainActivity : Activity() {
     private var param = P.EV
     private var presetId = 0
     private var frames = 1
+    private var sizeIndex = -1
     private var wantDng = false
     private var rawMode = false
     private var gridMode = 1
@@ -215,14 +216,18 @@ class MainActivity : Activity() {
         window.statusBarColor = Color.TRANSPARENT
         @Suppress("DEPRECATION")
         window.navigationBarColor = Color.TRANSPARENT
-        @Suppress("DEPRECATION")
-        window.decorView.systemUiVisibility = (View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+        window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Look.p.bg))
+        // 只"画到系统栏底下"，不再把系统栏藏起来。
+        // 之前用 FULLSCREEN + IMMERSIVE 强行隐藏，一旦被系统抢回焦点，
+        // 状态栏和导航栏会以黑条形式压在内容外面，整屏看着像被切了一刀。
+        var flags = (View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                 or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                or View.SYSTEM_UI_FLAG_FULLSCREEN
-                or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                or if (Look.dark) 0 else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR)
+                or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN)
+        if (!Look.dark) {
+            flags = flags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        }
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = flags
     }
 
     private fun loadLook() {
@@ -386,10 +391,24 @@ class MainActivity : Activity() {
         panelScroll = ScrollView(this).apply {
             visibility = View.GONE
             isFillViewport = false
-            setBackgroundColor(Look.p.surfacePlus)
+            background = GradientDrawable().apply {
+                cornerRadius = dp(20).toFloat()
+                setColor(Look.p.surfacePlus)
+                setStroke(dp(1), Look.p.stroke)
+            }
+            clipToOutline = true
             addView(panel, ViewGroup.LayoutParams(-1, -2))
         }
-        root.addView(panelScroll, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        // 面板浮在托盘之上，四角都是圆的，底边给导航栏让出位置——
+        // 之前贴着屏幕最底下，最后一行"关于"永远被系统条切掉。
+        root.addView(
+            panelScroll,
+            FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
+                marginStart = dp(8)
+                marginEnd = dp(8)
+                bottomMargin = navBarHeight() + dp(6)
+            }
+        )
 
         // 滑杆不再塞进托盘：托盘高度固定，滑杆浮在托盘上方，
         // 一调参数取景框不会跟着被压掉半屏。
@@ -955,8 +974,8 @@ class MainActivity : Activity() {
 
     private fun buildPanel() {
         val headRow = row()
-        headRow.addView(toggle("收起面板", false) { togglePanel() })
-        headRow.addView(toggle("专业面板", false) { openPro() })
+        headRow.addView(actionChip("收起面板") { togglePanel() })
+        headRow.addView(actionChip("专业面板") { openPro() })
         panel.addView(headRow)
 
         panel.addView(sectionTitle("外观"))
@@ -1057,8 +1076,24 @@ class MainActivity : Activity() {
 
         panel.addView(sectionTitle("处理域"))
         val domainRow = row()
-        domainRow.addView(toggle("RAW16", rawMode) { on -> toggleRaw(on) })
-        domainRow.addView(toggle("DNG 直出", wantDng) { on -> wantDng = on })
+        domainRow.addView(toggle("RAW16", rawMode) { on ->
+            // RAW16 与 DNG 直出是两条互斥分支：一条只留传感器原始数据，
+            // 一条把管线结果封进 DNG。同时开等于让自己打架。
+            if (on) wantDng = false
+            toggleRaw(on)
+            panel.removeAllViews()
+            buildPanel()
+            wrapPanelRows()
+            panel.requestLayout()
+        })
+        domainRow.addView(toggle("DNG 直出", wantDng) { on ->
+            if (on && !rawMode) toggleRaw(true)
+            wantDng = on
+            panel.removeAllViews()
+            buildPanel()
+            wrapPanelRows()
+            panel.requestLayout()
+        })
         domainRow.addView(toggle(denoiseLabel(), denoise > 0.001f) {
             denoise = when {
                 denoise < 0.05f -> 0.35f
@@ -1080,7 +1115,7 @@ class MainActivity : Activity() {
             toneRow.addView(toggle(if (v == 0f) "动态 关" else "动态 " + Math.round(v * 100) + "%", shadow == v) {
                 shadow = v
                 applyLook()
-                if (v > 0.01f) toast("动态范围是成片算法，取景里不预演")
+                if (v > 0.01f) toast("动态范围是成片算法，取景里不预演；低反差场景会自动收增益")
                 panel.removeAllViews()
                 buildPanel()
                 wrapPanelRows()
@@ -1090,27 +1125,26 @@ class MainActivity : Activity() {
         panel.addView(toneRow)
 
         panel.addView(sectionTitle("分辨率"))
-        val resRow = row()
         val sizes = caps?.let { Capabilities.resolutionChoices(it, rawMode) } ?: emptyList()
-        sizes.forEach { s ->
-            val label = "${(s.width * s.height / 1_000_000.0).let { String.format("%.0f", it) }}MP"
-            resRow.addView(toggle(label, false) {
-                controller?.reconfigure(s, rawMode)
-                refreshStatus()
-            })
+        val resLabels = sizes.map {
+            String.format("%.0f", it.width * it.height / 1_000_000.0) + "MP"
         }
-        panel.addView(resRow)
+        panel.addView(choiceRow(resLabels, sizeIndex) { i ->
+            sizeIndex = i
+            controller?.reconfigure(sizes[i], rawMode)
+            refreshStatus()
+            toast("分辨率：" + resLabels[i])
+        })
 
         panel.addView(sectionTitle("多帧堆栈"))
-        val frameRow = row()
-        listOf(1, 3, 5, 8).forEach { n ->
-            frameRow.addView(toggle(if (n == 8) "夜景 8F" else "${n}F", frames == n) {
-                frames = n
-                if (n == 8) toast(
-                    if (controller?.hdr == true) "夜景 + HDR：8 帧三档曝光轮转，约 4 秒"
-                    else "夜景：8 帧合成，约 4 秒，手别动"
-                )
-            })
+        val frameRow = choiceRow(listOf("1F", "3F", "5F", "夜景 8F"),
+            when (frames) { 3 -> 1; 5 -> 2; 8 -> 3; else -> 0 }
+        ) { i ->
+            frames = listOf(1, 3, 5, 8)[i]
+            if (frames == 8) toast(
+                if (controller?.hdr == true) "夜景 + HDR：8 帧三档曝光轮转，约 4 秒"
+                else "夜景：8 帧合成，约 4 秒，手别动"
+            )
         }
         val hdrOn = controller?.hdr == true
         val hdrBtn = toggle("HDR 包围", hdrOn) {
@@ -1127,7 +1161,7 @@ class MainActivity : Activity() {
         panel.addView(frameRow)
         if (hdrOn) {
             val hdrHint = TextView(this).apply {
-                text = "逆光、窗边、灯下开启。帧数 ≥3 时按 −1.5 / 0 / +1.5 循环分组，同曝光帧互相压噪；拍摄瞬间手别动。"
+                text = "逆光、窗边、灯下开启。帧数 ≥3 时按 −1.5 / 0 / +1.5 循环分组，同曝光帧互相压噪。运动掩膜会挡掉帧间变化的区域：路上的车不会重影，静止的背景照样压噪。"
                 setTextColor(Look.p.textSoft)
                 textSize = 10f
                 setPadding(dp(16), dp(2), 0, 0)
@@ -1165,16 +1199,22 @@ class MainActivity : Activity() {
         panel.addView(auxRow)
 
         panel.addView(sectionTitle("白平衡预设"))
-        val wbRow = row()
-        listOf(3200 to "钨丝", 4000 to "荧光", 5600 to "日光", 6500 to "阴天").forEach { (k, name) ->
-            wbRow.addView(toggle("$name ${k}K", kelvin == k && manualWb) {
-                kelvin = k
+        val wbPresets = listOf(3200 to "钨丝", 4000 to "荧光", 5600 to "日光", 6500 to "阴天")
+        val wbSelected = wbPresets.indexOfFirst { it.first == kelvin }
+        // 自动 + 四个预设，仍然是单选：要么自动，要么某一个固定色温
+        val wbLabels = listOf("自动") + wbPresets.map { "${it.second} ${it.first}K" }
+        panel.addView(choiceRow(wbLabels, if (manualWb) wbSelected + 1 else 0) { i ->
+            if (i == 0) {
+                manualWb = false
+                toast("白平衡：自动")
+            } else {
+                kelvin = wbPresets[i - 1].first
                 manualWb = true
-                pushToController()
-                refreshStatus()
-            })
-        }
-        panel.addView(wbRow)
+                toast("白平衡：" + wbPresets[i - 1].second)
+            }
+            pushToController()
+            refreshStatus()
+        })
 
         panel.addView(sectionTitle("滤镜"))
         val lutRow = row()
@@ -1214,8 +1254,8 @@ class MainActivity : Activity() {
             controller?.updateRepeating()
             toast("照片方向 +$photoRot°")
         })
-        ioRow.addView(toggle("检查更新", false) { checkUpdate(true) })
-        ioRow.addView(toggle("关于", false) { showAbout() })
+        ioRow.addView(actionChip("检查更新") { checkUpdate(true) })
+        ioRow.addView(actionChip("关于") { showAbout() })
         panel.addView(ioRow)
         wrapPanelRows()
     }
@@ -1264,6 +1304,29 @@ class MainActivity : Activity() {
         }
         paintToggle(v, active)
         return v
+    }
+
+    /** 纯动作按钮：点一下执行，不留选中态。 */
+    private fun actionChip(label: String, onClick: () -> Unit): TextView = chip(label) { onClick() }
+
+    /**
+     * 单选组：点一个，整排重画，永远只有一个亮。
+     * 之前这些行用的是 toggle()，每个 chip 各自记自己的状态，
+     * 结果 1F/3F/5F 全亮、13MP 和 10MP 同时亮——逻辑上是单选，画面上不是。
+     */
+    private fun choiceRow(labels: List<String>, selected: Int, onPick: (Int) -> Unit): LinearLayout {
+        val r = row()
+        val views = ArrayList<TextView>()
+        labels.forEachIndexed { i, s ->
+            val v = chip(s) {
+                views.forEachIndexed { j, tv -> paintToggle(tv, j == i) }
+                onPick(i)
+            }
+            paintToggle(v, i == selected)
+            views.add(v)
+            r.addView(v)
+        }
+        return r
     }
 
     private fun paintToggle(v: TextView, active: Boolean) {
@@ -1582,13 +1645,18 @@ class MainActivity : Activity() {
         // 竖屏：底部升起的抽屉，最多占半屏；横屏：右侧窄栏，整屏高
         panelScroll.layoutParams = if (compact) {
             FrameLayout.LayoutParams(dp(330), -1, Gravity.END).apply {
-                topMargin = dp(54)
-                bottomMargin = dp(10)
+                topMargin = dp(12)
+                bottomMargin = navBarHeight() + dp(10)
+                marginEnd = dp(8)
             }
         } else {
             FrameLayout.LayoutParams(
-                -1, (resources.displayMetrics.heightPixels * 0.52f).toInt(), Gravity.BOTTOM
-            )
+                -1, (resources.displayMetrics.heightPixels * 0.50f).toInt(), Gravity.BOTTOM
+            ).apply {
+                marginStart = dp(8)
+                marginEnd = dp(8)
+                bottomMargin = navBarHeight() + dp(6)
+            }
         }
         val sz = if (compact) dp(64) else dp(78)
         shutterBtn.layoutParams = LinearLayout.LayoutParams(sz, sz)
@@ -2059,6 +2127,11 @@ class MainActivity : Activity() {
         } catch (e: Throwable) {
             updateDialog?.setStatus("无法调起安装器：${e.message}")
         }
+    }
+
+    private fun navBarHeight(): Int {
+        val id = resources.getIdentifier("navigation_bar_height", "dimen", "android")
+        return if (id > 0) resources.getDimensionPixelSize(id) else dp(0)
     }
 
     private fun statusBarHeight(): Int {

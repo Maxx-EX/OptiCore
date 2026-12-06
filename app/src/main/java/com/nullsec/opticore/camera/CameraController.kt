@@ -225,12 +225,22 @@ class CameraController(private val ctx: Context) {
                     device = null
                     sessionBuilding = false
                     errorStreak++
-                    if (errorStreak >= 2 && cfgLevel < 3) {
+                    // 这一档配置连一帧都没出就报错，说明不是抖动，是配置本身吃不下，
+                    // 立刻降档，别等第二次。
+                    val early = lastResultAt == 0L
+                    if ((errorStreak >= 2 || early) && cfgLevel < 3) {
                         cfgLevel++
                         prefs.edit().putInt("cfg_level", cfgLevel).apply()
-                        callback?.onError("相机连续异常，已降档到第 $cfgLevel 级，正在重开")
-                    } else {
-                        callback?.onError("相机异常（$error），正在恢复")
+                    }
+                    // 第一次偶发错误静默重开：用户正在取景，弹一句"相机异常"只会吓人，
+                    // 真正恢复不了的时候（第二次）才说话。
+                    if (errorStreak >= 2) {
+                        callback?.onError(
+                            when {
+                                cfgLevel >= 3 -> "相机异常（$error），已切到最稳配置，正在重开"
+                                else -> "相机异常（$error），已降档到第 $cfgLevel 级，正在重开"
+                            }
+                        )
                     }
                     // 退避：800 → 1600 → 3200 → 6400，上限 6 秒。
                     // 固定 800ms 重开太快，HAL 还没把传感器放掉，等于自己跟自己抢。
