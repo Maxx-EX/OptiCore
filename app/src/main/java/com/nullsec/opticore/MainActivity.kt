@@ -44,6 +44,11 @@ import com.nullsec.opticore.core.CubeLut
 import com.nullsec.opticore.core.Native
 import com.nullsec.opticore.core.Presets
 import com.nullsec.opticore.core.Storage
+import com.nullsec.opticore.core.UpdateClient
+import com.nullsec.opticore.core.UpdateInfo
+import com.nullsec.opticore.core.UpdateStore
+import com.nullsec.opticore.core.FastDownload
+import com.nullsec.opticore.core.ApkProvider
 import com.nullsec.opticore.gl.PreviewView
 import com.nullsec.opticore.ui.AboutView
 import com.nullsec.opticore.ui.ArcSliderView
@@ -52,6 +57,7 @@ import com.nullsec.opticore.ui.HistogramView
 import com.nullsec.opticore.ui.VideoPlayerView
 import com.nullsec.opticore.ui.OverlayView
 import com.nullsec.opticore.ui.ProPanel
+import com.nullsec.opticore.ui.UpdateDialog
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.ln
@@ -198,6 +204,7 @@ class MainActivity : Activity() {
         if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             boot()
             askAudio()
+            ui.postDelayed({ checkUpdate(false) }, 2200)
         } else {
             requestPermissions(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO), 7)
         }
@@ -1207,6 +1214,7 @@ class MainActivity : Activity() {
             controller?.updateRepeating()
             toast("照片方向 +$photoRot°")
         })
+        ioRow.addView(toggle("检查更新", false) { checkUpdate(true) })
         ioRow.addView(toggle("关于", false) { showAbout() })
         panel.addView(ioRow)
         wrapPanelRows()
@@ -1930,6 +1938,128 @@ class MainActivity : Activity() {
 
     private fun toast(msg: String) =
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+
+    // ------------------------------------------------------------------
+    // 版本自检
+    // ------------------------------------------------------------------
+    private var updateDialog: UpdateDialog? = null
+    private var updateBusy = false
+
+    private fun myVersionCode(): Int = try {
+        packageManager.getPackageInfo(packageName, 0).let {
+            @Suppress("DEPRECATION")
+            it.versionCode
+        }
+    } catch (e: Throwable) {
+        0
+    }
+
+    /**
+     * 静默查一次。只有"比本机新、且不是被忽略的那一版"才弹；
+     * 联网失败就当没事发生，绝不弹错误框打扰拍照。
+     */
+    private fun checkUpdate(manual: Boolean) {
+        Thread {
+            val info = UpdateClient.fetch()
+            UpdateStore.markChecked(this)
+            val mine = myVersionCode()
+            val ignored = UpdateStore.ignoredCode(this)
+            ui.post {
+                when {
+                    info == null -> if (manual) toast("检查失败，网络不通或服务未响应")
+                    info.versionCode <= mine -> if (manual) toast("已是最新版本 ${BuildConfig.VERSION_NAME}")
+                    info.versionCode <= ignored -> if (manual) toast("该版本已被忽略，下个版本会再提示")
+                    else -> showUpdate(info)
+                }
+            }
+        }.start()
+    }
+
+    private fun showUpdate(info: UpdateInfo) {
+        val dlg = updateDialog ?: UpdateDialog(this).also {
+            it.onUpdate = { startUpdateDownload() }
+            it.onLater = { it.dismiss() }
+            it.onIgnore = {
+                UpdateStore.ignore(this, pendingUpdate?.versionCode ?: 0)
+                toast("已忽略此版本")
+                it.dismiss()
+            }
+            root.addView(it, FrameLayout.LayoutParams(-1, -1))
+            updateDialog = it
+        }
+        pendingUpdate = info
+        dlg.bind(info)
+        dlg.showCard()
+    }
+
+    private var pendingUpdate: UpdateInfo? = null
+
+    private fun startUpdateDownload() {
+        val info = pendingUpdate ?: return
+        if (updateBusy) return
+        updateBusy = true
+        val dlg = updateDialog ?: return
+        dlg.startDownload()
+
+        Thread {
+            val apk = File(cacheDir, "opticore-${info.versionName}.apk")
+            if (apk.exists() && info.sizeBytes > 0 && apk.length() == info.sizeBytes) {
+                ui.post { installApk(apk) }
+                return@Thread
+            }
+            val meter = FastDownload.Meter()
+            val started = System.currentTimeMillis()
+            var lastBytes = 0L
+            var lastAt = started
+            var speed = 0L
+            val ticker = Thread {
+                while (updateBusy) {
+                    val now = System.currentTimeMillis()
+                    val done = meter.done.get()
+                    val dt = now - lastAt
+                    if (dt >= 400) {
+                        speed = ((done - lastBytes) * 1000 / dt)
+                        lastBytes = done
+                        lastAt = now
+                    }
+                    val d = done
+                    val t = meter.total
+                    ui.post { updateDialog?.setProgress(d, t, speed) }
+                    try { Thread.sleep(180) } catch (e: InterruptedException) { break }
+                }
+            }
+            ticker.start()
+
+            val ok = FastDownload.download(info.apkUrl, apk, meter, 3)
+            updateBusy = false
+            ticker.interrupt()
+
+            ui.post {
+                if (ok && apk.length() > 0) {
+                    updateDialog?.setProgress(apk.length(), apk.length(), speed)
+                    updateDialog?.setStatus("下载完成，正在调起安装…")
+                    installApk(apk)
+                } else {
+                    updateDialog?.failBack()
+                    updateDialog?.setStatus("下载失败，换个网络再试")
+                }
+            }
+        }.start()
+    }
+
+    private fun installApk(file: File) {
+        try {
+            val uri = ApkProvider.uriFor(packageName, file)
+            val i = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(i)
+            updateDialog?.dismiss()
+        } catch (e: Throwable) {
+            updateDialog?.setStatus("无法调起安装器：${e.message}")
+        }
+    }
 
     private fun statusBarHeight(): Int {
         val id = resources.getIdentifier("status_bar_height", "dimen", "android")

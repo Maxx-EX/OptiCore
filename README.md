@@ -130,6 +130,21 @@ echo "sdk.dir=/path/to/android-sdk" > local.properties
 - 横屏拉伸：比例按 `(hint 旋转) XOR (补偿角)` 判定，横竖屏都按实际纹理方向取宽高比。
 - 滑杆脱离托盘，浮在托盘上方，调参数不再压掉取景高度。
 
+## 应用内更新（1.7.2）
+
+站点根目录放一份 `version.json`，App 启动 2.2 秒后静默 GET 一次：
+
+```json
+{"versionCode":31,"versionName":"1.7.2","date":"2026-12-06","size":3476992,
+ "apk":"https://…/OptiCore-1.7.2-debug.apk","notes":["…"]}
+```
+
+- 三个源依次尝试：站点 → 镜像站 raw → 主仓 raw。前一个 404 就换下一个，全挂就安静退出
+- 判定条件：`versionCode > 本机` 且 `versionCode > 已忽略版本`。忽略写进 SharedPreferences，**同一版本永久不再提示**，下个版本仍然会弹
+- 弹窗是自绘卡片，不是 AlertDialog：系统对话框的字体边角和这套黑玻璃放一起像两个应用
+- 下载走 `FastDownload`：HEAD 探 `Accept-Ranges`，支持就切 3 段并发拉（单流常被限速，多流在移动网络上快两三倍），不支持就老实单流。进度 180ms 刷一次，显示 MB / 百分比 / 实时速率
+- 装包用自带的 `ApkProvider`（一个极简 ContentProvider）：Android 7 以后 `file://` 一律 `FileUriExposedException`，系统安装器只认 `content://`
+
 ## 专业面板（1.7.1）
 
 专业参数和设置分家。设置是低频的开关堆，专业参数是每次按快门都在动的东西；混在一张列表里，找一个 ISO 要滚三屏。
