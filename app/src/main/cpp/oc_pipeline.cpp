@@ -847,11 +847,15 @@ namespace oc {
      * 灯芯和中亮区域不会被扣穿。
      */
     static void suppress_veil(uint16_t *lin, int w, int h, float iso) {
-        float kMax = clampf((iso - 400.f) / 1600.f, 0.f, 1.f) * 0.62f;
+        float kMax = clampf((iso - 400.f) / 1600.f, 0.f, 1.f) * 0.72f;
         if (kMax < 0.02f) return;
         const int TW = 16;
         const int gw = (w + TW - 1) / TW, gh = (h + TW - 1) / TW;
         std::vector<float> acc((size_t) gw * gh, 0.f), cnt((size_t) gw * gh, 0.f);
+        // 面纱不是灰的：蓝白 LED 摊出来的雾本身带色，只按亮度扣，剩下的偏色会全留在画面上。
+        // 顺手记一份每个格的"辉光颜色"，扣的时候按颜色比例扣。
+        std::vector<float> accR((size_t) gw * gh, 0.f), accG((size_t) gw * gh, 0.f),
+                           accB((size_t) gw * gh, 0.f);
         const float inv = 1.f / 65535.f;
         double sumL = 0.0;
         long nL = 0;
@@ -864,6 +868,9 @@ namespace oc {
                 if (e <= 0.f) continue;
                 const size_t ti = (size_t) (y / TW) * gw + (x / TW);
                 acc[ti] += e;
+                accR[ti] += p[0] * inv * e;
+                accG[ti] += p[1] * inv * e;
+                accB[ti] += p[2] * inv * e;
                 cnt[ti] += 1.f;
             }
         }
@@ -874,9 +881,75 @@ namespace oc {
             kMax *= clampf((0.16f - meanL) / 0.12f, 0.f, 1.f);
             if (kMax < 0.02f) return;
         }
-        for (size_t i = 0; i < acc.size(); ++i) if (cnt[i] > 0.f) acc[i] /= cnt[i];
-        oc_box_blur(acc, gw, gh, 3);
-        oc_box_blur(acc, gw, gh, 3);
+        const float invAcc = 1.f / 65535.f;
+        (void) invAcc;
+        // 辉光场：每个格取"该格里最亮的辉光贡献"，再用带衰减的最大值扩散做出光晕。
+        // 之前用平均 + 盒式模糊，远处直接摊成 0，等于没做；最大值扩散才符合
+        // 真实眩光"离光源越远越弱、但不会断"的形态。
+        std::vector<float> field((size_t) gw * gh, 0.f);
+        for (size_t i = 0; i < acc.size(); ++i) {
+            if (cnt[i] > 0.f) {
+                field[i] = acc[i] / cnt[i];
+                accR[i] /= cnt[i];
+                accG[i] /= cnt[i];
+                accB[i] /= cnt[i];
+            }
+        }
+        // 10 轮 3×3 最大值扩散，每格衰减 0.84：大约 20 格（=320px）外降到 3%
+        for (int it = 0; it < 10; ++it) {
+            std::vector<float> nf(field);
+            for (int y = 0; y < gh; ++y) {
+                for (int x = 0; x < gw; ++x) {
+                    float mx = field[(size_t) y * gw + x];
+                    for (int dy = -1; dy <= 1; ++dy) {
+                        const int yy = y + dy;
+                        if (yy < 0 || yy >= gh) continue;
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            const int xx = x + dx;
+                            if (xx < 0 || xx >= gw) continue;
+                            const float v = field[(size_t) yy * gw + xx] * 0.84f;
+                            if (v > mx) mx = v;
+                        }
+                    }
+                    nf[(size_t) y * gw + x] = mx;
+                }
+            }
+            field.swap(nf);
+        }
+        // 颜色：同样按最大值扩散取"最亮那处光源的颜色"
+        auto spread_color = [&](std::vector<float> &c) {
+            for (int it = 0; it < 10; ++it) {
+                std::vector<float> nf(c);
+                for (int y = 0; y < gh; ++y) {
+                    for (int x = 0; x < gw; ++x) {
+                        float mx = c[(size_t) y * gw + x];
+                        for (int dy = -1; dy <= 1; ++dy) {
+                            const int yy = y + dy;
+                            if (yy < 0 || yy >= gh) continue;
+                            for (int dx = -1; dx <= 1; ++dx) {
+                                const int xx = x + dx;
+                                if (xx < 0 || xx >= gw) continue;
+                                const float v = c[(size_t) yy * gw + xx];
+                                if (v > mx) mx = v;
+                            }
+                        }
+                        nf[(size_t) y * gw + x] = mx;
+                    }
+                }
+                c.swap(nf);
+            }
+        };
+        spread_color(accR);
+        spread_color(accG);
+        spread_color(accB);
+        for (size_t i = 0; i < acc.size(); ++i) {
+            const float lr = 0.2126f * accR[i] + 0.7152f * accG[i] + 0.0722f * accB[i];
+            if (lr < 1e-6f) { accR[i] = accG[i] = accB[i] = 1.f; continue; }
+            accR[i] = clampf(accR[i] / lr, 0.40f, 1.70f);
+            accG[i] = clampf(accG[i] / lr, 0.40f, 1.70f);
+            accB[i] = clampf(accB[i] / lr, 0.40f, 1.70f);
+        }
+        acc.swap(field);
 
         for (int y = 0; y < h; ++y) {
             const float gy = (float) y / (float) TW - 0.5f;
@@ -898,16 +971,24 @@ namespace oc {
                 const float gv = (v00 * (1.f - fx) + v10 * fx) * (1.f - fy)
                                + (v01 * (1.f - fx) + v11 * fx) * fy;
                 if (gv < 1e-5f) continue;
+                auto samp = [&](const std::vector<float> &f) {
+                    const float a0 = f[(size_t) ya * gw + xa], a1 = f[(size_t) ya * gw + xb];
+                    const float b0 = f[(size_t) yb * gw + xa], b1 = f[(size_t) yb * gw + xb];
+                    return (a0 * (1.f - fx) + a1 * fx) * (1.f - fy) + (b0 * (1.f - fx) + b1 * fx) * fy;
+                };
+                const float kr = samp(accR), kg = samp(accG), kb = samp(accB);
                 uint16_t *p = row + (size_t) x * 3;
                 const float R = p[0] * inv, G = p[1] * inv, B = p[2] * inv;
                 const float L = 0.2126f * R + 0.7152f * G + 0.0722f * B;
-                float d = kMax * gv;
-                const float lim = L * 0.55f + 1e-4f;
+                // 光源本体（局部亮度已经逼近 1）不再扣：那不是面纱，是灯本身。
+                const float srcProt = clampf((0.86f - L) / 0.41f, 0.f, 1.f);
+                float d = kMax * gv * srcProt;
+                const float lim = L * 0.62f + 1e-4f;
                 if (d > lim) d = lim;
-                // 只扣不补：扣完还比 0 高的地方才写回
-                p[0] = (uint16_t) clampf((R - d) * 65535.f, 0.f, 65535.f);
-                p[1] = (uint16_t) clampf((G - d) * 65535.f, 0.f, 65535.f);
-                p[2] = (uint16_t) clampf((B - d) * 65535.f, 0.f, 65535.f);
+                // 只扣不补：按辉光自身的颜色比例扣，偏色和亮度一起收
+                p[0] = (uint16_t) clampf((R - d * kr) * 65535.f, 0.f, 65535.f);
+                p[1] = (uint16_t) clampf((G - d * kg) * 65535.f, 0.f, 65535.f);
+                p[2] = (uint16_t) clampf((B - d * kb) * 65535.f, 0.f, 65535.f);
             }
         }
     }
@@ -981,6 +1062,34 @@ namespace oc {
                     dst[2] + (sb / ws - dst[2]) * k
                 };
                 dst[0] = res[0]; dst[1] = res[1]; dst[2] = res[2];
+                // 第三级：极平的暗区再做一次 ±4 像素的稀疏平均（9 点）。
+                // 取最大值和求和一次走完，18 次采样压到 9 次——这一步占了夜间降噪
+                // 一半以上的耗时，不能再翻倍。
+                {
+                    float mxv = 0.f, sr2 = 0.f, sg2 = 0.f, sb2 = 0.f, ws2 = 0.f;
+                    for (int d = -4; d <= 4; d += 4) {
+                        int yy = y + d; if (yy < 0) yy = 0; if (yy >= h) yy = h - 1;
+                        for (int e = -4; e <= 4; e += 4) {
+                            int xx = x + e; if (xx < 0) xx = 0; if (xx >= w) xx = w - 1;
+                            const float *q = &t[((size_t) yy * w + xx) * 3];
+                            const float dl = fabsf(lum(q) - Lc);
+                            if (dl > mxv) mxv = dl;
+                            const float wg = 1.f / (1.f + (dl / tau) * (dl / tau));
+                            ws2 += wg; sr2 += q[0] * wg; sg2 += q[1] * wg; sb2 += q[2] * wg;
+                        }
+                    }
+                    const float flat = clampf((0.015f - mxv) / 0.006f, 0.f, 1.f);
+                    if (flat > 0.02f) {
+                        const float kk = 0.55f * flat;
+                        lin[((size_t) y * w + x) * 3 + 0] = (uint16_t) clampf(
+                            (res[0] + (sr2 / ws2 - res[0]) * kk) * 65535.f, 0.f, 65535.f);
+                        lin[((size_t) y * w + x) * 3 + 1] = (uint16_t) clampf(
+                            (res[1] + (sg2 / ws2 - res[1]) * kk) * 65535.f, 0.f, 65535.f);
+                        lin[((size_t) y * w + x) * 3 + 2] = (uint16_t) clampf(
+                            (res[2] + (sb2 / ws2 - res[2]) * kk) * 65535.f, 0.f, 65535.f);
+                        continue;
+                    }
+                }
                 lin[((size_t) y * w + x) * 3 + 0] = (uint16_t) clampf(res[0] * 65535.f, 0.f, 65535.f);
                 lin[((size_t) y * w + x) * 3 + 1] = (uint16_t) clampf(res[1] * 65535.f, 0.f, 65535.f);
                 lin[((size_t) y * w + x) * 3 + 2] = (uint16_t) clampf(res[2] * 65535.f, 0.f, 65535.f);
@@ -994,7 +1103,9 @@ namespace oc {
         // 后面的去马赛克/降噪/锐化看到的都是干净一点的底片。
 #ifndef OC_NO_NIGHT
         if (tp.iso > 400.f) {
+#ifndef OC_NO_VEIL
             suppress_veil(linear, w, h, tp.iso);
+#endif
             night_luma_smooth(linear, w, h, tp.iso, tp.denoise);
         }
 #endif
@@ -1601,8 +1712,8 @@ namespace oc {
             const float thr = clampf(0.0016f + 1.15f * sigY, 0.0016f, 0.022f);
             // 高 ISO 上锐化会把颗粒一起顶出来，"塑料味"多半是这时候来的。
             // 1000 以上逐步收力，到 3000 收掉四成半，纹理还在，噪点不冒头。
-            const float isoK = clampf(1.f - 0.45f * clampf((tp.iso - 800.f) / 2200.f, 0.f, 1.f),
-                                      0.55f, 1.f);
+            const float isoK = clampf(1.f - 0.42f * clampf((tp.iso - 800.f) / 2200.f, 0.f, 1.f),
+                                      0.68f, 1.f);
             const float amt = tp.sharpen * clampf(1.30f - 9.f * sigY, 0.35f, 1.30f) * isoK;
             // 中尺度层：1/4 降采样 → 盒式平滑 → 双线性插回。
             // 等价于大半径模糊，但只在一帧 1/16 的像素上算，几乎不花时间。
@@ -1724,9 +1835,13 @@ namespace oc {
                         // 远景的细节主要落在这一层：细纹理有几个像素宽，
                         // 在 1/4 尺度上还看得出来。门槛放到 thr*1.3，
                         // 让"看得见但很淡"的远处纹理也能被提起来。
-                        float am = fabsf(hm) - thr * 1.30f;
+                        float am = fabsf(hm) - thr * 1.20f;
                         if (am > 0.f) {
-                            float dmid = copysignf(am, hm) * amt * 0.45f * lw;
+                            // 中尺度层在硬边上收手：这一层半径大，过冲会拖出十几像素的光边。
+                            const float rngM = std::max(std::max(l0, l1), std::max(l2, l3))
+                                             - std::min(std::min(l0, l1), std::min(l2, l3));
+                            const float edgeM = clampf(rngM / 0.22f, 0.f, 1.f);
+                            float dmid = copysignf(am, hm) * amt * 0.48f * lw * (1.f - 0.75f * edgeM);
                             if (dmid > 0.06f) dmid = 0.06f;
                             if (dmid < -0.06f) dmid = -0.06f;
                             detail += dmid;
@@ -1741,14 +1856,14 @@ namespace oc {
                         const float fsy = clampf((y + 0.5f) * 0.0625f - 0.5f, 0.f, fh - 1.001f);
                         const float lb = bilin_f(smallFar, fw, fh, fsx, fsy);
                         const float hf = luma[i] - lb;
-                        float af = fabsf(hf) - thr * 1.8f;
+                        float af = fabsf(hf) - thr * 1.7f;
                         if (af > 0.f) {
                             // 纹理门：局部反差落在"细碎纹理"的区间时才是远景，
                             // 极平坦处（纯墙面/天空）不加，真边缘交给 edgeW 收。
                             const float texW = clampf((rng - 0.010f) / 0.05f, 0.f, 1.f)
                                              * (1.f - clampf((rng - 0.20f) / 0.12f, 0.f, 1.f));
-                            float dfar = copysignf(af, hf) * amt * (0.90f + 0.55f * texW) * (1.f - 0.85f * edgeW);
-                            float fcap = 0.045f + 0.025f * texW;
+                            float dfar = copysignf(af, hf) * amt * (0.98f + 0.58f * texW) * (1.f - 0.85f * edgeW);
+                            float fcap = 0.048f + 0.028f * texW;
                             if (dfar > fcap) dfar = fcap;
                             if (dfar < -fcap) dfar = -fcap;
                             detail += dfar;

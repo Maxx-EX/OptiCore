@@ -14,6 +14,10 @@ import android.graphics.Point
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.content.ContentUris
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.hardware.camera2.CameraCharacteristics
 import android.provider.MediaStore
 import android.net.Uri
@@ -138,6 +142,17 @@ class MainActivity : Activity() {
     private var shadow = 0f
     private var zebraTh = 0.95f
 
+    // ---- 电子防抖（陀螺仪）
+    private var stabOn = true
+    private var stabX = 0f
+    private var stabY = 0f
+    private var stabVX = 0f
+    private var stabVY = 0f
+    private var gyroListener: SensorEventListener? = null
+    private var lastGyroNs = 0L
+    private val gyroSmooth = FloatArray(2)   // 低通后的角速度，用来分离"慢摇"和"手抖"
+
+
     /**
      * 场景自适应：按肤色像素占比把画面分成"人像"和"物体"两档。
      * 人像 -> 保肤色（略降饱和、降对比、轻暖）；物体 -> 提鲜（升饱和、加对比）。
@@ -209,6 +224,7 @@ class MainActivity : Activity() {
         immersive()
         buildUi()
         reportLastCrash()
+        setupStabilizer()
         if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             boot()
             askAudio()
@@ -1229,6 +1245,13 @@ class MainActivity : Activity() {
         }
 
         section("相机稳定性") {
+            addView(toggle("视频防抖", stabOn) { on ->
+                stabOn = on
+                if (!on) {
+                    stabX = 0f; stabY = 0f; preview.eisX = 0f; preview.eisY = 0f
+                }
+                toast(if (on) "防抖：开（陀螺仪）" else "防抖：关")
+            })
             chipsRow {
                 addView(chip("当前降档 " + getSharedPreferences("opticore", Context.MODE_PRIVATE)
                     .getInt("cfg_level", 0)) { toast("档位会随相机报错自动上升") })
@@ -1441,6 +1464,49 @@ class MainActivity : Activity() {
         val c = beautyChip ?: return
         c.text = if (beauty < 0.005f) "人像 关" else "人像 " + Math.round(beauty * 100) + "%"
         paintToggle(c, beauty > 0.05f)
+    }
+
+    /**
+     * 电子防抖：用陀螺仪把"手抖"从"慢摇"里分离出来。
+     * 慢摇（pan）要保留，手抖要抵掉——所以先对三轴角速度做一阶低通，
+     * 原始值减低通就是高频抖动，积分成位移再反向加到取景 UV 上。
+     * 只做平移不做旋转：旋转要重采样，Mali-G57 上代价不值；
+     * 位移限幅 ±3%，超出就说明是刻意甩镜头，这时候不抵。
+     */
+    private fun setupStabilizer() {
+        if (gyroListener != null) return
+        val sm = getSystemService(Context.SENSOR_SERVICE) as? SensorManager ?: return
+        val gyro = sm.getDefaultSensor(Sensor.TYPE_GYROSCOPE) ?: return
+        val l = object : SensorEventListener {
+            override fun onSensorChanged(e: SensorEvent) {
+                if (!stabOn || mode != Mode.VID) {
+                    if (stabX != 0f || stabY != 0f) { stabX = 0f; stabY = 0f; preview.eisX = 0f; preview.eisY = 0f }
+                    lastGyroNs = 0L
+                    return
+                }
+                if (lastGyroNs == 0L) { lastGyroNs = e.timestamp; return }
+                val dt = ((e.timestamp - lastGyroNs) / 1e9f).coerceIn(0f, 0.05f)
+                lastGyroNs = e.timestamp
+                // 角速度 rad/s：x 俯仰、y 偏航（水平）、z 滚转
+                gyroSmooth[0] += (e.values[0] - gyroSmooth[0]) * 0.06f
+                gyroSmooth[1] += (e.values[1] - gyroSmooth[1]) * 0.06f
+                val jitterX = e.values[1] - gyroSmooth[1]   // 偏航抖动 -> 水平
+                val jitterY = e.values[0] - gyroSmooth[0]   // 俯仰抖动 -> 垂直
+                // 换算成 UV：约 60° 视场时 1 rad ≈ 1/1.05 全幅，取 0.42 做温和折算
+                stabVX += jitterX * dt * 0.42f
+                stabVY += jitterY * dt * 0.42f
+                // 回中：不累积，手停下 0.3 秒内自然归零
+                stabVX *= 0.90f
+                stabVY *= 0.90f
+                stabX = (stabX + stabVX * dt * 12f).coerceIn(-0.03f, 0.03f)
+                stabY = (stabY + stabVY * dt * 12f).coerceIn(-0.03f, 0.03f)
+                preview.eisX = -stabX
+                preview.eisY = -stabY
+            }
+
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+        }
+        if (sm.registerListener(l, gyro, SensorManager.SENSOR_DELAY_GAME)) gyroListener = l
     }
 
     /** 按模式把整组外观参数下发到取景，成片读同一组值，做到所见即所得。 */

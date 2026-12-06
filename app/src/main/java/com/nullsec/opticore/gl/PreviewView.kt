@@ -49,6 +49,9 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
 
     /** 局部对比（边缘感知，只动亮度），0 = 关。 */
     @Volatile var clarity = 0f
+    /** 电子防抖位移（UV 单位），由 Activity 的陀螺仪积分写进来 */
+    @Volatile var eisX = 0f
+    @Volatile var eisY = 0f
     @Volatile var tint = 0f
     @Volatile var peaking = false
     @Volatile var zebra = false
@@ -537,7 +540,7 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
             val cs = Math.cos(rad).toFloat()
             val sn = Math.sin(rad).toFloat()
             GLES30.glUniformMatrix2fv(uRot, 1, false, floatArrayOf(cs, -sn, sn, cs), 0)
-            GLES30.glUniform2f(uUvOffset, 0f, 0f)
+            GLES30.glUniform2f(uUvOffset, eisX, eisY)
 
             // SurfaceTexture 自带变换可能已经含 90°，按矩阵判定，否则比例会算错导致拉伸
             val hintRotated = kotlin.math.abs(texMatrix[1]) > 0.5f || kotlin.math.abs(texMatrix[4]) > 0.5f
@@ -616,7 +619,7 @@ void main(){
     vec2 uv0 = aPos * 0.5 + 0.5;
     vec4 t = uTexMatrix * vec4(uv0, 0.0, 1.0);
     vec2 p = uRot * (t.xy - 0.5);
-    vUv = p * uUvScale + 0.5;
+    vUv = p * uUvScale + 0.5 + uUvOffset;
     gl_Position = vec4(aPos, 0.0, 1.0);
 }
 """
@@ -865,12 +868,13 @@ attribute vec2 aPos;
 uniform mat4 uTexMatrix;
 uniform mat2 uRot;
 uniform vec2 uUvScale;
+uniform vec2 uUvOffset;
 varying vec2 vUv;
 void main(){
     vec2 uv0 = aPos * 0.5 + 0.5;
     vec4 t = uTexMatrix * vec4(uv0, 0.0, 1.0);
     vec2 p = uRot * (t.xy - 0.5);
-    vUv = p * uUvScale + 0.5;
+    vUv = p * uUvScale + 0.5 + uUvOffset;
     gl_Position = vec4(aPos, 0.0, 1.0);
 }
 """

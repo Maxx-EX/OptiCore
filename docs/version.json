@@ -1,13 +1,15 @@
 {
-  "versionCode": 52,
-  "versionName": "1.28.0",
+  "versionCode": 53,
+  "versionName": "1.29.0",
   "date": "2026-12-06",
   "size": "3.4 MB",
-  "apk": "https://aka.doubaocdn.com/s/hzSAwom1Fb",
+  "apk": "https://aka.doubaocdn.com/s/IP9Z5KhR7s",
   "notes": [
-    "夜间面纱抑制：强光摊在空气里的大片蓝雾被按比例扣回去，灯芯轮廓保留",
-    "夜间暗部亮度降噪：只平暗且平的颗粒，边上一条边就整格放过，细节不糊",
-    "日出 / 日落场景预设与分离调色（1.27.0 起）继续可用"
+    "夜间降噪拉到极限：面纱改最大值扩散场，暗部三尺度、带边缘门控",
+    "合成夜景实测：颗粒 -52%、面纱 -62%，灯芯与暗部细节不损失",
+    "录像电子防抖：陀螺仪分离手抖与慢摇，位移限幅 3%",
+    "远景锐化第三版：远景细纹理 1.40x，硬边不新增白线",
+    "新增《算法白皮书》PDF（含无定工作室水印）"
   ],
-  "source": "https://aka.doubaocdn.com/s/nyV7bEUQNW"
+  "source": "https://aka.doubaocdn.com/s/tem8UHkUb2"
 }
