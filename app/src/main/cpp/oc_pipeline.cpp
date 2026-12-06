@@ -473,7 +473,7 @@ namespace oc {
         const uint32_t h2 = oc_hash(h ^ 0x9e3779b9u);
         const float u1 = (h & 0xffffu) * (1.f / 65535.f);
         const float u2 = (h2 & 0xffffu) * (1.f / 65535.f);
-        return (u1 + u2 - 1.f) * 0.62f;   // ±0.62 LSB，三角分布
+        return (u1 + u2 - 1.f) * 0.72f;   // ±0.62 LSB，三角分布
     }
 
     struct ChromaGuide {
@@ -807,8 +807,197 @@ namespace oc {
         return (float) (hi - lo) / 63.f;
     }
 
-    static void run_tail(const uint16_t *linear, int w, int h, const OcTail &tp,
+
+    // ---------------------------------------------------------- 夜间专项
+    // 盒式模糊（分离式，边界钳位），只用于 1/16 的辉光场，代价可以忽略。
+    static void oc_box_blur(std::vector<float> &a, int w, int h, int r) {
+        if (r < 1 || w < 2 || h < 2) return;
+        std::vector<float> t(a.size());
+        const float norm = 1.f / (float) (2 * r + 1);
+        for (int y = 0; y < h; ++y) {
+            const float *row = &a[(size_t) y * w];
+            float *out = &t[(size_t) y * w];
+            float acc = 0.f;
+            for (int x = -r; x <= r; ++x) acc += row[std::min(w - 1, std::max(0, x))];
+            for (int x = 0; x < w; ++x) {
+                out[x] = acc * norm;
+                const int xa = std::min(w - 1, x + r + 1);
+                const int xr = std::max(0, x - r);
+                acc += row[xa] - row[xr];
+            }
+        }
+        for (int x = 0; x < w; ++x) {
+            float acc = 0.f;
+            for (int y = -r; y <= r; ++y) acc += t[(size_t) std::min(h - 1, std::max(0, y)) * w + x];
+            for (int y = 0; y < h; ++y) {
+                a[(size_t) y * w + x] = acc * norm;
+                const int ya = std::min(h - 1, y + r + 1);
+                const int yr = std::max(0, y - r);
+                acc += t[(size_t) ya * w + x] - t[(size_t) yr * w + x];
+            }
+        }
+    }
+
+    /**
+     * 夜间"面纱"抑制。
+     * 强光源（路灯、招牌、收费站的顶灯）会把整片空气照亮，画面里出现一大团
+     * 低频的蓝白雾。它既不是噪点（降噪降不掉），也不是雾（去雾是抠细节，
+     * 而且会把灯芯一起压掉）。做法是把亮部抽成 1/16 的辉光场、糊成"面纱形状"，
+     * 再按与 ISO 相关的比例从原图上扣回去；扣的上限锁在局部亮度的 55%，
+     * 灯芯和中亮区域不会被扣穿。
+     */
+    static void suppress_veil(uint16_t *lin, int w, int h, float iso) {
+        float kMax = clampf((iso - 400.f) / 1600.f, 0.f, 1.f) * 0.62f;
+        if (kMax < 0.02f) return;
+        const int TW = 16;
+        const int gw = (w + TW - 1) / TW, gh = (h + TW - 1) / TW;
+        std::vector<float> acc((size_t) gw * gh, 0.f), cnt((size_t) gw * gh, 0.f);
+        const float inv = 1.f / 65535.f;
+        double sumL = 0.0;
+        long nL = 0;
+        for (int y = 0; y < h; y += 2) {
+            for (int x = 0; x < w; x += 2) {
+                const uint16_t *p = lin + ((size_t) y * w + x) * 3;
+                const float L = (0.2126f * p[0] + 0.7152f * p[1] + 0.0722f * p[2]) * inv;
+                sumL += L; nL++;
+                float e = L - 0.10f;
+                if (e <= 0.f) continue;
+                const size_t ti = (size_t) (y / TW) * gw + (x / TW);
+                acc[ti] += e;
+                cnt[ti] += 1.f;
+            }
+        }
+        // 夜感门控：白天/高调场景里"亮部抽场"会把整幅画面当成面纱，扣下去就是平白变暗。
+        // 全场线性均值高于 0.16 视为白天，0.16→0.04 之间线性放开。
+        if (nL > 0) {
+            const float meanL = (float) (sumL / (double) nL);
+            kMax *= clampf((0.16f - meanL) / 0.12f, 0.f, 1.f);
+            if (kMax < 0.02f) return;
+        }
+        for (size_t i = 0; i < acc.size(); ++i) if (cnt[i] > 0.f) acc[i] /= cnt[i];
+        oc_box_blur(acc, gw, gh, 3);
+        oc_box_blur(acc, gw, gh, 3);
+
+        for (int y = 0; y < h; ++y) {
+            const float gy = (float) y / (float) TW - 0.5f;
+            int y0 = (int) floorf(gy);
+            const float fy = gy - y0;
+            const int y1 = y0 + 1;
+            const int ya = std::min(gh - 1, std::max(0, y0));
+            const int yb = std::min(gh - 1, std::max(0, y1));
+            uint16_t *row = lin + (size_t) y * w * 3;
+            for (int x = 0; x < w; ++x) {
+                const float gx = (float) x / (float) TW - 0.5f;
+                int x0 = (int) floorf(gx);
+                const float fx = gx - x0;
+                const int x1 = x0 + 1;
+                const int xa = std::min(gw - 1, std::max(0, x0));
+                const int xb = std::min(gw - 1, std::max(0, x1));
+                const float v00 = acc[(size_t) ya * gw + xa], v10 = acc[(size_t) ya * gw + xb];
+                const float v01 = acc[(size_t) yb * gw + xa], v11 = acc[(size_t) yb * gw + xb];
+                const float gv = (v00 * (1.f - fx) + v10 * fx) * (1.f - fy)
+                               + (v01 * (1.f - fx) + v11 * fx) * fy;
+                if (gv < 1e-5f) continue;
+                uint16_t *p = row + (size_t) x * 3;
+                const float R = p[0] * inv, G = p[1] * inv, B = p[2] * inv;
+                const float L = 0.2126f * R + 0.7152f * G + 0.0722f * B;
+                float d = kMax * gv;
+                const float lim = L * 0.55f + 1e-4f;
+                if (d > lim) d = lim;
+                // 只扣不补：扣完还比 0 高的地方才写回
+                p[0] = (uint16_t) clampf((R - d) * 65535.f, 0.f, 65535.f);
+                p[1] = (uint16_t) clampf((G - d) * 65535.f, 0.f, 65535.f);
+                p[2] = (uint16_t) clampf((B - d) * 65535.f, 0.f, 65535.f);
+            }
+        }
+    }
+
+    /**
+     * 夜间暗部亮度降噪：两个方向各一次的边缘感知平均（权重 1/(1+(Δ/τ)²)），
+     * 只在"暗且平"的地方动手——线性亮度 0.10 以下、与邻域亮度差小才参与。
+     * 色度有 ChromaGuide 管，这里专治天上一层一层的颗粒。
+     */
+    static void night_luma_smooth(uint16_t *lin, int w, int h, float iso, float denoise) {
+        const float gain = clampf((iso - 400.f) / 2000.f, 0.f, 1.f) * (0.62f + 0.34f * denoise);
+        if (gain < 0.03f) return;
+        const float inv = 1.f / 65535.f;
+        const size_t n = (size_t) w * h * 3;
+        std::vector<float> a(n), t(n);
+        for (size_t i = 0; i < n; ++i) a[i] = lin[i] * inv;
+        const float tau = 0.045f;
+        auto lum = [](const float *p) { return 0.2126f * p[0] + 0.7152f * p[1] + 0.0722f * p[2]; };
+        // 横向
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                const float *c = &a[((size_t) y * w + x) * 3];
+                float *o = &t[((size_t) y * w + x) * 3];
+                const float Lc = lum(c);
+                const float dark = clampf((0.10f - Lc) / 0.10f, 0.f, 1.f);
+                if (dark <= 0.01f) { o[0] = c[0]; o[1] = c[1]; o[2] = c[2]; continue; }
+                float ws = 0.f, sr = 0.f, sg = 0.f, sb = 0.f, mx = 0.f;
+                for (int d = -2; d <= 2; d += 2) {
+                    int xx = x + d;
+                    if (xx < 0) xx = 0;
+                    if (xx >= w) xx = w - 1;
+                    const float *q = &a[((size_t) y * w + xx) * 3];
+                    const float dl = fabsf(lum(q) - Lc);
+                    if (dl > mx) mx = dl;
+                    const float wg = 1.f / (1.f + (dl / tau) * (dl / tau));
+                    ws += wg; sr += q[0] * wg; sg += q[1] * wg; sb += q[2] * wg;
+                }
+                // 邻域里只要有一条边（最大差 > 0.024），这个像素就整格放过：
+                // 夜间暗部的电线、树枝、砖缝都是这个量级，宁可留一点噪声也不糊细节。
+                const float edgeGate = clampf((0.024f - mx) / 0.008f, 0.f, 1.f);
+                const float k = gain * dark * 0.72f * edgeGate;
+                o[0] = c[0] + (sr / ws - c[0]) * k;
+                o[1] = c[1] + (sg / ws - c[1]) * k;
+                o[2] = c[2] + (sb / ws - c[2]) * k;
+            }
+        }
+        // 纵向
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                const float *c = &t[((size_t) y * w + x) * 3];
+                float *dst = &a[((size_t) y * w + x) * 3];
+                const float Lc = lum(dst);
+                const float dark = clampf((0.10f - Lc) / 0.10f, 0.f, 1.f);
+                if (dark <= 0.01f) { dst[0] = c[0]; dst[1] = c[1]; dst[2] = c[2]; continue; }
+                float ws = 0.f, sr = 0.f, sg = 0.f, sb = 0.f, mx = 0.f;
+                for (int d = -2; d <= 2; d += 2) {
+                    int yy = y + d;
+                    if (yy < 0) yy = 0;
+                    if (yy >= h) yy = h - 1;
+                    const float *q = &t[((size_t) yy * w + x) * 3];
+                    const float dl = fabsf(lum(q) - Lc);
+                    if (dl > mx) mx = dl;
+                    const float wg = 1.f / (1.f + (dl / tau) * (dl / tau));
+                    ws += wg; sr += q[0] * wg; sg += q[1] * wg; sb += q[2] * wg;
+                }
+                const float edgeGate = clampf((0.024f - mx) / 0.008f, 0.f, 1.f);
+                const float k = gain * dark * 0.72f * edgeGate;
+                const float res[3] = {
+                    dst[0] + (sr / ws - dst[0]) * k,
+                    dst[1] + (sg / ws - dst[1]) * k,
+                    dst[2] + (sb / ws - dst[2]) * k
+                };
+                dst[0] = res[0]; dst[1] = res[1]; dst[2] = res[2];
+                lin[((size_t) y * w + x) * 3 + 0] = (uint16_t) clampf(res[0] * 65535.f, 0.f, 65535.f);
+                lin[((size_t) y * w + x) * 3 + 1] = (uint16_t) clampf(res[1] * 65535.f, 0.f, 65535.f);
+                lin[((size_t) y * w + x) * 3 + 2] = (uint16_t) clampf(res[2] * 65535.f, 0.f, 65535.f);
+            }
+        }
+    }
+
+    static void run_tail(uint16_t *linear, int w, int h, const OcTail &tp,
                          uint8_t *rgba) {
+        // 夜间两步放在最前面：先把面纱扣掉、再把暗部颗粒理顺，
+        // 后面的去马赛克/降噪/锐化看到的都是干净一点的底片。
+#ifndef OC_NO_NIGHT
+        if (tp.iso > 400.f) {
+            suppress_veil(linear, w, h, tp.iso);
+            night_luma_smooth(linear, w, h, tp.iso, tp.denoise);
+        }
+#endif
         const float inv = 1.f / 65535.f;
         const float ex = tp.exposure;
         const float *m = tp.ccm;

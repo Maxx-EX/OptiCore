@@ -1,14 +1,13 @@
 {
-  "versionCode": 51,
-  "versionName": "1.27.0",
+  "versionCode": 52,
+  "versionName": "1.28.0",
   "date": "2026-12-06",
   "size": "3.4 MB",
-  "apk": "https://aka.doubaocdn.com/s/3pSRu7HMil",
+  "apk": "https://aka.doubaocdn.com/s/hzSAwom1Fb",
   "notes": [
-    "日出 / 日落专属场景预设：LUT + 影调整套配置",
-    "分离调色：高光偏金、暗部偏青，纯白自动退回",
-    "高光滚降改形，白色不再被压成灰",
-    "平滑渐变区抖动自适应，天空不再断带"
+    "夜间面纱抑制：强光摊在空气里的大片蓝雾被按比例扣回去，灯芯轮廓保留",
+    "夜间暗部亮度降噪：只平暗且平的颗粒，边上一条边就整格放过，细节不糊",
+    "日出 / 日落场景预设与分离调色（1.27.0 起）继续可用"
   ],
-  "source": "https://aka.doubaocdn.com/s/HKGIJmj3mU"
+  "source": "https://aka.doubaocdn.com/s/nyV7bEUQNW"
 }
