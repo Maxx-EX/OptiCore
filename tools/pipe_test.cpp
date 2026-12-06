@@ -1,50 +1,136 @@
+// OptiCore 管线回归测试台（开发机本地跑，不参与 APK 构建）
+// 用法：g++ -O2 -std=c++17 -include algorithm -I../app/src/main/cpp pipe_test.cpp \
+//        ../app/src/main/cpp/oc_pipeline.cpp ../app/src/main/cpp/oc_dng.cpp -o pipe_test -lm
 #include "oc_api.h"
+#include "oc_common.h"
 #include <cstdio>
 #include <cstring>
 #include <vector>
 #include <cmath>
+#include <cstdlib>
 using namespace oc;
 
-int main(int argc, char** argv) {
-    int w = 640, h = 480;
-    std::vector<uint8_t> Y(w*h), U(w*h/4), V(w*h/4), rgba(w*h*4);
-    // 合成一张"阴天厂区"：上部亮天空(200)、中部灰楼、下部暗地面，加一点细节
-    for (int y = 0; y < h; ++y) {
-        for (int x = 0; x < w; ++x) {
-            float v;
-            if (y < h/4) v = 200 + 20*sinf(x*0.05f);
-            else if (y < h*0.6f) v = 140 + 30*sinf((x+y)*0.08f);
-            else v = 90 + 40*sinf(x*0.12f);
-            Y[(size_t)y*w+x] = (uint8_t)(v>255?255:(v<16?16:v));
-        }
-    }
-    for (int y = 0; y < h/2; ++y) for (int x = 0; x < w/2; ++x) {
-        U[(size_t)y*(w/2)+x] = (uint8_t)(118 + 20*sinf(x*0.02f));
-        V[(size_t)y*(w/2)+x] = (uint8_t)(140 + 20*cosf(y*0.02f));
-    }
-    OcTail tp;
-    float g[3] = {1,1,1};
-    memcpy(tp.gains, g, sizeof(g));
-    float ccm[9] = {1,0,0, 0,1,0, 0,0,1};
-    memcpy(tp.ccm, ccm, sizeof(ccm));
-    tp.exposure = 1.f; tp.contrast = 0.f; tp.saturation = 1.f;
-    tp.temp = 0.f; tp.tint = 0.f;
-    tp.sharpen = argc > 2 ? atof(argv[2]) : 0.0f;
-    tp.denoise = argc > 3 ? atof(argv[3]) : 0.0f;
-    tp.iso = argc > 5 ? atof(argv[5]) : 400; tp.shadow = argc > 6 ? atof(argv[6]) : 0.f;
-    tp.haze = argc > 1 ? atof(argv[1]) : 0.f;
-    tp.lut = nullptr; tp.lutSize = 0;
-    bool ok = process_yuv(Y.data(), U.data(), V.data(), w, h, w, w/2, 2, rgba.data(), tp, false);
-    long sum = 0; int mn = 255, mx = 0; long dark = 0;
-    for (size_t i = 0; i < rgba.size(); i += 4) {
-        int l = (rgba[i]*3 + rgba[i+1]*6 + rgba[i+2]) / 10;
+static void stats(const char *tag, const uint8_t *rgba, int w, int h) {
+    long sum = 0; int mn = 255, mx = 0; long dark = 0; long bad = 0;
+    for (int i = 0; i < w * h; ++i) {
+        int r = rgba[i*4], g = rgba[i*4+1], b = rgba[i*4+2];
+        int l = (r*3 + g*6 + b) / 10;
         sum += l; if (l < mn) mn = l; if (l > mx) mx = l; if (l < 8) dark++;
     }
     double n = (double)(w*h);
-    printf("ok=%d mean=%.1f min=%d max=%d darkR=%.3f\n", ok, sum/n, mn, mx, dark/n);
-    FILE* f = fopen(argv[4] ? argv[4] : "/tmp/octest/out.ppm", "wb");
-    fprintf(f, "P6\n%d %d\n255\n", w, h);
-    for (int i = 0; i < w*h; ++i) fwrite(&rgba[i*4], 1, 3, f);
-    fclose(f);
+    printf("%-22s mean=%6.1f min=%3d max=%3d darkR=%.3f\n", tag, sum/n, mn, mx, dark/n);
+    (void)bad;
+}
+
+int main() {
+    const int w = 640, h = 480;
+    std::vector<uint8_t> Y(w*h), U(w*h/4), V(w*h/4), rgba(w*h*4);
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            float v = (y < h/4) ? 200 + 20*sinf(x*0.05f)
+                    : (y < h*0.6f) ? 140 + 30*sinf((x+y)*0.08f)
+                    : 90 + 40*sinf(x*0.12f);
+            Y[(size_t)y*w+x] = (uint8_t)(v>255?255:(v<16?16:v));
+        }
+    for (int y = 0; y < h/2; ++y)
+        for (int x = 0; x < w/2; ++x) {
+            U[(size_t)y*(w/2)+x] = (uint8_t)(118 + 20*sinf(x*0.02f));
+            V[(size_t)y*(w/2)+x] = (uint8_t)(140 + 20*cosf(y*0.02f));
+        }
+
+    OcTail tp; memset(&tp, 0, sizeof(tp));
+    tp.gains[0] = tp.gains[1] = tp.gains[2] = 1.f;
+    tp.ccm[0] = tp.ccm[4] = tp.ccm[8] = 1.f;
+    tp.exposure = 1.f; tp.contrast = 0.f; tp.saturation = 1.f;
+    tp.sharpen = 0.5f; tp.denoise = 0.3f; tp.iso = 400.f;
+    tp.shadow = 0.f; tp.haze = 0.f;
+
+    struct Case { const char *name; float haze, shadow, dn, iso; };
+    Case cases[] = {
+        {"单帧 中性",        0.f,  0.f, 0.3f, 400.f},
+        {"单帧 动态70",      0.f,  0.7f, 0.3f, 400.f},
+        {"单帧 去雾轻",     0.45f, 0.f, 0.3f, 400.f},
+        {"单帧 去雾重",     0.80f, 0.f, 0.3f, 400.f},
+        {"单帧 高ISO降噪",   0.f,  0.f, 0.9f, 3200.f},
+        {"单帧 全开",       0.80f, 0.7f, 0.9f, 3200.f},
+    };
+    for (auto &c : cases) {
+        OcTail t = tp;
+        t.haze = c.haze; t.shadow = c.shadow; t.denoise = c.dn; t.iso = c.iso;
+        bool ok = process_yuv(Y.data(), U.data(), V.data(), w, h, w, w/2, 2, rgba.data(), t, false);
+        if (!ok) { printf("%-22s FAILED\n", c.name); continue; }
+        stats(c.name, rgba.data(), w, h);
+    }
+
+    // 多帧堆栈
+    {
+        stack_begin(w, h);
+        for (int k = 0; k < 3; ++k) stack_add(Y.data(), U.data(), V.data(), w, h, w, w/2, 2);
+        OcTail t = tp; t.shadow = 0.f;
+        bool ok = stack_finish(rgba.data(), t, false);
+        if (ok) stats("多帧堆栈 3F", rgba.data(), w, h); else printf("stack FAILED\n");
+    }
+
+    // HDR 包围
+    {
+        hdr_begin(w, h);
+        hdr_add(Y.data(), U.data(), V.data(), w, h, w, w/2, 2, 1.0f);
+        hdr_add(Y.data(), U.data(), V.data(), w, h, w, w/2, 2, 0.25f);
+        hdr_add(Y.data(), U.data(), V.data(), w, h, w, w/2, 2, 4.0f);
+        OcTail t = tp;
+        bool ok = hdr_finish(rgba.data(), t, false);
+        if (ok) stats("HDR 包围", rgba.data(), w, h); else printf("hdr FAILED\n");
+    }
+
+    // 位图后处理：降噪 / 虚化
+    {
+        OcTail t = tp;
+        process_yuv(Y.data(), U.data(), V.data(), w, h, w, w/2, 2, rgba.data(), t, false);
+        denoise_apply(rgba.data(), w, h, 0.8f);
+        stats("denoise_apply .8", rgba.data(), w, h);
+        bokeh_apply(rgba.data(), w, h, 0.8f);
+        stats("bokeh_apply .8", rgba.data(), w, h);
+    }
+
+    // RAW 十六位入口：合成 Bayer(RGGB)
+    {
+        int rw = 640, rh = 480;
+        std::vector<uint16_t> raw((size_t) rw * rh);
+        for (int y = 0; y < rh; ++y)
+            for (int x = 0; x < rw; ++x) {
+                float base = (y < rh/2) ? 0.55f : 0.30f;
+                bool even = ((x & 1) == 0), evenY = ((y & 1) == 0);
+                float g = 1.f;
+                if (even && evenY) g = 1.0f;            // R
+                else if (!even && !evenY) g = 0.7f;     // B
+                else g = 0.85f;                         // G
+                raw[(size_t)y*rw+x] = (uint16_t)clampf(base * g * 1023.f, 0.f, 1023.f);
+            }
+        OcTail t = tp;
+        bool ok = process_raw(raw.data(), rw, rh, rw*2, 0, 64.f, 1023.f, rgba.data(), t, false);
+        if (ok) stats("RAW 直读 RGGB", rgba.data(), rw, rh); else printf("raw FAILED\n");
+    }
+
+    // 光晕（halo）专项：竖直硬边界，左侧暗、右侧亮，开大阴影提亮，
+    // 看边界附近的暗侧被"渗"亮了多少。数值越接近 0 越好。
+    {
+        std::vector<uint8_t> y2(w*h), u2(w*h/4), v2(w*h/4), out2(w*h*4);
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x)
+                y2[(size_t)y*w+x] = (x < w/2) ? 62 : 210;
+        for (size_t i = 0; i < u2.size(); ++i) { u2[i] = 128; v2[i] = 128; }
+        OcTail t = tp; t.shadow = 0.7f; t.sharpen = 0.f; t.denoise = 0.f;
+        process_yuv(y2.data(), u2.data(), v2.data(), w, h, w, w/2, 2, out2.data(), t, false);
+        auto meanBand = [&](int x0, int x1) {
+            long s2 = 0; int n2 = 0;
+            for (int y = 100; y < 300; ++y)
+                for (int x = x0; x < x1; ++x) { s2 += out2[(size_t)y*w*4 + (size_t)x*4]; n2++; }
+            return (double)s2 / n2;
+        };
+        const double nearEdge = meanBand(w/2 - 20, w/2 - 2);
+        const double farDark = meanBand(40, 120);
+        printf("halo 边界内侧提亮差=%.1f (near=%.1f far=%.1f)\n",
+               nearEdge - farDark, nearEdge, farDark);
+    }
     return 0;
 }

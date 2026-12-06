@@ -309,6 +309,35 @@ namespace oc {
     // 直接抬曲线会把高光一起推爆、还会在明暗交界留一圈光晕。这里只压"基底"：
     // base 用 1/4 分辨率大核盒式模糊拿（只含低频），每像素乘 base^(−p)，p 随强度。
     // 因为增益只依赖低频，边缘两侧的增益几乎一样，不会出现描边式光晕。
+    // 单通道盒式均值（可分离滑动和），引导滤波与透射率精化共用
+    static void box_mean_1(const std::vector<float> &src, int w, int h, int r,
+                           std::vector<float> &dst) {
+        dst.assign(src.size(), 0.f);
+        std::vector<float> tmp(src.size(), 0.f);
+        for (int y = 0; y < h; ++y) {
+            float acc = 0.f;
+            int cnt = 0;
+            for (int x = 0; x <= r && x < w; ++x) { acc += src[(size_t) y * w + x]; cnt++; }
+            for (int x = 0; x < w; ++x) {
+                tmp[(size_t) y * w + x] = acc / (float) cnt;
+                const int add = x + r + 1, sub = x - r;
+                if (add < w) { acc += src[(size_t) y * w + add]; cnt++; }
+                if (sub >= 0) { acc -= src[(size_t) y * w + sub]; cnt--; }
+            }
+        }
+        for (int x = 0; x < w; ++x) {
+            float acc = 0.f;
+            int cnt = 0;
+            for (int y = 0; y <= r && y < h; ++y) { acc += tmp[(size_t) y * w + x]; cnt++; }
+            for (int y = 0; y < h; ++y) {
+                dst[(size_t) y * w + x] = acc / (float) cnt;
+                const int add = y + r + 1, sub = y - r;
+                if (add < h) { acc += tmp[(size_t) add * w + x]; cnt++; }
+                if (sub >= 0) { acc -= tmp[(size_t) sub * w + x]; cnt--; }
+            }
+        }
+    }
+
     static void build_base_luma(const uint16_t *linear, int w, int h, const OcTail &tp,
                                 std::vector<float> &base, int &bw, int &bh) {
         bw = w / 4;
@@ -332,35 +361,48 @@ namespace oc {
                 base[(size_t) y * bw + x] = (float) (sum / 16.0);
             }
         }
-        // 两遍 5×5 盒式，把中频也压掉，基底才够"钝"
-        std::vector<float> tmp(base.size());
-        for (int pass = 0; pass < 2; ++pass) {
+        // 局部色调映射的基底改用引导滤波（guided filter）：以未平滑的 1/4 亮度为引导，
+        // 让基底在强边缘处跟着边缘走。原来的两遍 5×5 盒式会把亮天空的亮度渗进旁边的
+        // 暗屋顶，抬暗部时屋顶边缘就浮出一圈灰边（halo）——这正是上一版被点出的问题。
+        // r=6、eps=0.006：平坦区域照常抹平，边缘处 a→1、基底≈原亮度，不跨界。
+        {
+            std::vector<float> guide(base);
+            std::vector<float> mI, mP, mII, mIP, mA, mB, vII(base.size()), vIP(base.size());
+            box_mean_1(guide, bw, bh, 6, mI);
+            box_mean_1(base, bw, bh, 6, mP);
+            for (size_t i = 0; i < base.size(); ++i) {
+                vII[i] = guide[i] * guide[i];
+                vIP[i] = guide[i] * base[i];
+            }
+            box_mean_1(vII, bw, bh, 6, mII);
+            box_mean_1(vIP, bw, bh, 6, mIP);
+            std::vector<float> va(base.size(), 0.f), vb(base.size(), 0.f);
+            const float eps = 0.006f;
+            for (size_t i = 0; i < base.size(); ++i) {
+                const float varI = mII[i] - mI[i] * mI[i];
+                const float cov = mIP[i] - mI[i] * mP[i];
+                va[i] = cov / (varI + eps);
+                vb[i] = mP[i] - va[i] * mI[i];
+            }
+            box_mean_1(va, bw, bh, 6, mA);
+            box_mean_1(vb, bw, bh, 6, mB);
+            for (size_t i = 0; i < base.size(); ++i) {
+                base[i] = clampf(mA[i] * guide[i] + mB[i], 0.f, 1.f);
+            }
+            // 再走一次极轻的 3 点平均，消掉引导滤波留下的块状边界
+            std::vector<float> sm(base.size());
             for (int y = 0; y < bh; ++y) {
                 for (int x = 0; x < bw; ++x) {
-                    float sum = 0.f;
-                    int cnt = 0;
-                    for (int dx = -2; dx <= 2; ++dx) {
-                        const int xx = x + dx;
-                        if (xx < 0 || xx >= bw) continue;
-                        sum += base[(size_t) y * bw + xx];
-                        cnt++;
-                    }
-                    tmp[(size_t) y * bw + x] = cnt > 0 ? sum / (float) cnt : 0.f;
+                    float sum = base[(size_t) y * bw + x];
+                    int cnt = 1;
+                    if (x > 0) { sum += base[(size_t) y * bw + x - 1]; cnt++; }
+                    if (x + 1 < bw) { sum += base[(size_t) y * bw + x + 1]; cnt++; }
+                    if (y > 0) { sum += base[(size_t) (y - 1) * bw + x]; cnt++; }
+                    if (y + 1 < bh) { sum += base[(size_t) (y + 1) * bw + x]; cnt++; }
+                    sm[(size_t) y * bw + x] = sum / (float) cnt;
                 }
             }
-            for (int y = 0; y < bh; ++y) {
-                for (int x = 0; x < bw; ++x) {
-                    float sum = 0.f;
-                    int cnt = 0;
-                    for (int dy = -2; dy <= 2; ++dy) {
-                        const int yy = y + dy;
-                        if (yy < 0 || yy >= bh) continue;
-                        sum += tmp[(size_t) yy * bw + x];
-                        cnt++;
-                    }
-                    base[(size_t) y * bw + x] = cnt > 0 ? sum / (float) cnt : 0.f;
-                }
-            }
+            base.swap(sm);
         }
     }
 

@@ -1,14 +1,14 @@
 {
-  "versionCode": 39,
-  "versionName": "1.15.0",
+  "versionCode": 40,
+  "versionName": "1.16.0",
   "date": "2026-12-06",
   "size": "3.3 MB",
-  "apk": "https://aka.doubaocdn.com/s/bBwJGF7UQL",
+  "apk": "https://aka.doubaocdn.com/s/4JUbd4Wgmw",
   "notes": [
-    "根治成片黑底＋白描边：动态关掉时阴影提亮读到未初始化的增益表，整幅被乘成 0",
-    "增益表默认填 1，阴影提亮分支加上 shadowEff 判定，不再吃空表",
-    "本地搭建管线回归测试台，中性参数下由 mean 0.0 修正到 155",
-    "承接 1.14.0：GL 取景去雾大气光自适应、引导滤波透射率、去雾色偏约束"
+    "局部色调映射基底改用引导滤波：暗部提亮在硬边界处不再被亮侧带偏",
+    "光晕专项回归：边界内侧与暗区远处的提亮差从 14 级收到 6 级",
+    "扩容回归测试台到单帧/多帧/HDR/RAW/位图后处理六个入口，全部通过",
+    "承接 1.15.0：未初始化增益表导致的黑帧已根治"
   ],
-  "source": "https://aka.doubaocdn.com/s/LtbsuZXU8Q"
+  "source": "https://aka.doubaocdn.com/s/WdML36EtOh"
 }
