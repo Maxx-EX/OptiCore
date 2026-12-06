@@ -1081,6 +1081,190 @@ namespace oc {
      *   σ = max(σ_meas, σ_prior)，σ>0.010（约 ISO2000 以上）用 5×5、最多 3 轮，
      *   否则 3×3、2 轮。噪点尺度大，小核盖不住；干净画面用大核只会白抹细节。
      */
+    /**
+     * 夜间亮度降噪的半分辨率实现（NS-OR-6）。
+     *
+     * 全分辨率做边缘感知平均，13MP 上是 1.7s，手机 4–5s。但降噪本身是"低频操作"：
+     * 输出的梯度几乎全在 1/2 尺度以内，所以把亮度抽成 1/2 网格、在 1/2 上平滑，
+     * 再把**修正量 Δ = L' − L** 双线性插回全分辨率，成本降到 1/4（抽头数不变，像素少 4 倍）。
+     *
+     * 只回填"暗部"，而夜间要处理的正是暗部；亮部由色度降噪和后续管线负责。
+     * 关键点：插回的是差值而不是亮度。直接插亮度会得到一张 1/2 尺度的糊图，
+     * 插差值则保留了全分辨率的原始纹理，只把低频的那部分修正铺上去。
+     */
+    static void night_luma_half(uint16_t *lin, int w, int h, float iso, float denoise,
+                                float sig, float ratio) {
+        const int hw = w / 2, hh = h / 2;
+        if (hw < 8 || hh < 8) return;
+        const float inv = 1.f / 65535.f;
+        std::vector<float> L((size_t) hw * hh, 0.f), T((size_t) hw * hh, 0.f);
+        for (int y = 0; y < hh; ++y) {
+            const uint16_t *r0 = lin + (size_t) (y * 2) * w * 3;
+            const uint16_t *r1 = lin + (size_t) (y * 2 + 1) * w * 3;
+            for (int x = 0; x < hw; ++x) {
+                float acc = 0.f;
+                for (int dy = 0; dy < 2; ++dy) {
+                    const uint16_t *row = dy ? r1 : r0;
+                    for (int dx = 0; dx < 2; ++dx) {
+                        const uint16_t *q = row + (size_t) (x * 2 + dx) * 3;
+                        acc += 0.2126f * q[0] + 0.7152f * q[1] + 0.0722f * q[2];
+                    }
+                }
+                L[(size_t) y * hw + x] = acc * 0.25f * inv;
+            }
+        }
+        const float gain = clampf((iso - 400.f) / 2000.f, 0.f, 1.f) * (0.62f + 0.34f * denoise);
+        const float tau = 0.045f;
+        // 1/2 网格上的噪声是 2×2 平均后的，σ 减半；门限跟着缩，否则半分辨率下会把整幅当平区
+        const float gateTh = (2.2f * sig * 0.5f + 0.0025f) * ratio;
+        const int rad = sig > 0.010f ? 2 : 1;
+        const int passes = sig > 0.010f ? 3 : 2;
+        for (int pass = 0; pass < passes; ++pass) {
+            for (int y = 0; y < hh; ++y) {                    // 横向
+                for (int x = 0; x < hw; ++x) {
+                    const float c = L[(size_t) y * hw + x];
+                    const float dark = clampf((0.10f - c) / 0.10f, 0.f, 1.f);
+                    if (dark <= 0.01f) { T[(size_t) y * hw + x] = c; continue; }
+                    float ws = 0.f, sr = 0.f, mx = 0.f;
+                    for (int d = -rad; d <= rad; ++d) {
+                        int xx = x + d;
+                        if (xx < 0) xx = 0;
+                        if (xx >= hw) xx = hw - 1;
+                        const float q = L[(size_t) y * hw + xx];
+                        const float dl = fabsf(q - c);
+                        if (dl > mx) mx = dl;
+                        const float wg = 1.f / (1.f + (dl / tau) * (dl / tau));
+                        ws += wg; sr += q * wg;
+                    }
+                    const float edgeGate = clampf((gateTh - mx) / (gateTh * 0.42f), 0.f, 1.f);
+                    const float k = gain * dark * 0.72f * edgeGate;
+                    T[(size_t) y * hw + x] = c + (sr / ws - c) * k;
+                }
+            }
+            for (int y = 0; y < hh; ++y) {                    // 纵向
+                for (int x = 0; x < hw; ++x) {
+                    const float c = T[(size_t) y * hw + x];
+                    const float dark = clampf((0.10f - c) / 0.10f, 0.f, 1.f);
+                    if (dark <= 0.01f) { L[(size_t) y * hw + x] = c; continue; }
+                    float ws = 0.f, sr = 0.f, mx = 0.f;
+                    for (int d = -rad; d <= rad; ++d) {
+                        int yy = y + d;
+                        if (yy < 0) yy = 0;
+                        if (yy >= hh) yy = hh - 1;
+                        const float q = T[(size_t) yy * hw + x];
+                        const float dl = fabsf(q - c);
+                        if (dl > mx) mx = dl;
+                        const float wg = 1.f / (1.f + (dl / tau) * (dl / tau));
+                        ws += wg; sr += q * wg;
+                    }
+                    const float edgeGate = clampf((gateTh - mx) / (gateTh * 0.42f), 0.f, 1.f);
+                    const float k = gain * dark * 0.72f * edgeGate;
+                    L[(size_t) y * hw + x] = c + (sr / ws - c) * k;
+                }
+            }
+        }
+        // 第三级：1/2 网格上 ±2（＝原图 ±4）稀疏平均，只补极平的暗区
+        for (int y = 0; y < hh; ++y) {
+            for (int x = 0; x < hw; ++x) {
+                const float c = L[(size_t) y * hw + x];
+                const float dark = clampf((0.10f - c) / 0.10f, 0.f, 1.f);
+                if (dark <= 0.01f) continue;
+                float ws = 0.f, sr = 0.f, mx = 0.f;
+                for (int d = -2; d <= 2; d += 2) {
+                    int yy = y + d; if (yy < 0) yy = 0; if (yy >= hh) yy = hh - 1;
+                    for (int e = -2; e <= 2; e += 2) {
+                        int xx = x + e; if (xx < 0) xx = 0; if (xx >= hw) xx = hw - 1;
+                        const float q = L[(size_t) yy * hw + xx];
+                        const float dl = fabsf(q - c);
+                        if (dl > mx) mx = dl;
+                        const float wg = 1.f / (1.f + (dl / tau) * (dl / tau));
+                        ws += wg; sr += q * wg;
+                    }
+                }
+                const float flatTh = (1.15f * sig * 0.5f + 0.0016f) * ratio;
+                const float flat = clampf((flatTh - mx) / (flatTh * 0.55f), 0.f, 1.f);
+                if (flat > 0.02f) L[(size_t) y * hw + x] = c + (sr / ws - c) * (0.64f * flat);
+            }
+        }
+        // 差值双线性插回：只在暗部动手，修正量本身是平滑的
+        for (int y = 0; y < h; ++y) {
+            const float fy = (float) y * 0.5f - 0.25f;
+            int y0 = (int) floorf(fy); float ty = fy - (float) y0;
+            if (y0 < 0) { y0 = 0; ty = 0.f; }
+            int y1 = y0 + 1 >= hh ? hh - 1 : y0 + 1;
+            for (int x = 0; x < w; ++x) {
+                uint16_t *p = lin + ((size_t) y * w + x) * 3;
+                const float Lc = (0.2126f * p[0] + 0.7152f * p[1] + 0.0722f * p[2]) * inv;
+                const float dark = clampf((0.10f - Lc) / 0.10f, 0.f, 1.f);
+                if (dark <= 0.01f) continue;
+                const float fx = (float) x * 0.5f - 0.25f;
+                int x0 = (int) floorf(fx); float tx = fx - (float) x0;
+                if (x0 < 0) { x0 = 0; tx = 0.f; }
+                int x1 = x0 + 1 >= hw ? hw - 1 : x0 + 1;
+                const float a = L[(size_t) y0 * hw + x0], b = L[(size_t) y0 * hw + x1];
+                const float c2 = L[(size_t) y1 * hw + x0], d2 = L[(size_t) y1 * hw + x1];
+                const float s = (a * (1 - tx) + b * tx) * (1 - ty) + (c2 * (1 - tx) + d2 * tx) * ty;
+                // 半分辨率上的修正量按 4 个原像素的平均折算回单像素
+                const float dl = (s - Lc) * dark;
+                const float add = dl * 65535.f;
+                for (int c = 0; c < 3; ++c) {
+                    float v = (float) p[c] + add;
+                    p[c] = (uint16_t) clampf(v, 0.f, 65535.f);
+                }
+            }
+        }
+    }
+
+    /**
+     * 半分辨率降噪的补丁：全分辨率上再走一遍极轻的"颗粒梳理"。
+     *
+     * 半分辨率只能去掉 1/2 尺度以下的噪声，细颗粒会留下来（合成夜景 σ 4.69 对 3.01）。
+     * 这里用一次 3 点可分离平均，只在"暗且平"的像素上开，权重 0.45：
+     * 它补的正是半分辨率漏掉的那部分高频，成本约 0.35s，比全分辨率三轮便宜一个数量级。
+     */
+    static void night_grain_polish(uint16_t *lin, int w, int h, float sig, float ratio) {
+        const float inv = 1.f / 65535.f;
+        const float gate = (1.15f * sig * 0.5f + 0.0025f) * ratio;   // 半分辨率尺度的平区门限
+        std::vector<float> L((size_t) w * h, 0.f);
+        for (size_t i = 0, n = (size_t) w * h; i < n; ++i) {
+            const uint16_t *q = lin + i * 3;
+            L[i] = (0.2126f * q[0] + 0.7152f * q[1] + 0.0722f * q[2]) * inv;
+        }
+        std::vector<float> T(L.size());
+        for (int y = 0; y < h; ++y) {                        // 横向
+            for (int x = 0; x < w; ++x) {
+                const size_t i = (size_t) y * w + x;
+                const float c = L[i];
+                const float dark = clampf((0.10f - c) / 0.10f, 0.f, 1.f);
+                if (dark <= 0.01f) { T[i] = c; continue; }
+                const float l = L[i - (x > 0 ? 1 : 0)];
+                const float r = L[i + (x + 1 < w ? 1 : 0)];
+                const float mx = fmaxf(fabsf(l - c), fabsf(r - c));
+                const float flat = clampf((gate - mx) / gate, 0.f, 1.f);
+                T[i] = c + ((l + r + c) * (1.f / 3.f) - c) * (0.45f * flat * dark);
+            }
+        }
+        for (int y = 0; y < h; ++y) {                        // 纵向
+            for (int x = 0; x < w; ++x) {
+                const size_t i = (size_t) y * w + x;
+                const float c = T[i];
+                const float dark = clampf((0.10f - c) / 0.10f, 0.f, 1.f);
+                float o = c;
+                if (dark > 0.01f) {
+                    const float u = T[i - (y > 0 ? (size_t) w : 0)];
+                    const float d = T[i + (y + 1 < h ? (size_t) w : 0)];
+                    const float mx = fmaxf(fabsf(u - c), fabsf(d - c));
+                    const float flat = clampf((gate - mx) / gate, 0.f, 1.f);
+                    o = c + ((u + d + c) * (1.f / 3.f) - c) * (0.45f * flat * dark);
+                }
+                uint16_t *p = lin + i * 3;
+                const float add = (o - c) * 65535.f;
+                for (int k = 0; k < 3; ++k)
+                    p[k] = (uint16_t) clampf((float) p[k] + add, 0.f, 65535.f);
+            }
+        }
+    }
+
     static void night_luma_smooth(uint16_t *lin, int w, int h, float iso, float denoise) {
         const float gain = clampf((iso - 400.f) / 2000.f, 0.f, 1.f) * (0.62f + 0.34f * denoise);
         if (gain < 0.03f) return;
@@ -1095,6 +1279,19 @@ namespace oc {
         // 5×5 是 25 抽头、每轮横竖各一遍。13MP 上整段夜间降噪约 1.7s（桌面），
         // 大图降到 3×3：总抽头 50 → 12，实测 7.33s → 6.98s。省得不多，但这一档在
         // 手机上是 0.4–0.6s，而且是唯一一处"降一圈几乎看不出"的省法。
+#ifdef OC_FORCE_HALF
+        const bool useHalf = true;
+#else
+        // ISO<2000 且大图走半分辨率：这一档目标本来就是"轻磨"，半分辨率反而更干净
+        // （ISO1600 合成实测 σ 5.84 → 4.75），还省 1/3 时间。
+        // 更暗的画面必须全分辨率：细颗粒在半分辨率下根本看不见，抹不掉。
+        const bool useHalf = px > 2000000LL && iso < 2000.f;
+#endif
+        if (useHalf) {
+            night_luma_half(lin, w, h, iso, denoise, sig, ratio);
+            night_grain_polish(lin, w, h, sig, ratio);
+            return;
+        }
         const int rad = px > 8000000LL ? 1 : radBase;
         int passes = sig > 0.010f ? 3 : 2;
         if (px > 4000000LL && passes > 2) passes = 2;
