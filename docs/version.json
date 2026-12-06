@@ -1,14 +1,13 @@
 {
-  "versionCode": 41,
-  "versionName": "1.17.0",
+  "versionCode": 42,
+  "versionName": "1.18.0",
   "date": "2026-12-06",
   "size": "3.3 MB",
-  "apk": "https://aka.doubaocdn.com/s/KHmYiWvznL",
+  "apk": "https://aka.doubaocdn.com/s/LRUQq5JChq",
   "notes": [
-    "去雾按雾浓度分层：薄雾 ω=0.58、浓雾 ω=0.90，同一个档位在不同天气里都合理",
-    "雾浓度由暗通道均值相对大气光推算，不再靠固定系数",
-    "锐化随 ISO 收力：1000 以上逐步降，3000 收到 45%，压住高感颗粒被一起顶出的塑料味",
-    "回归测试台 11 项全绿（含硬边界光晕专项）"
+    "取景器接入与成片同一条胶片曲线（sRGB 解码→ACES→编码），所见即所得",
+    "曲线用有理函数拟合，最大误差 0.003，不增加 pow 运算，弱 GPU 上不掉帧",
+    "取景以前中间调是平的、成片却过 ACES，两者明暗差一截的问题消失"
   ],
-  "source": "https://aka.doubaocdn.com/s/K0M52sjwzi"
+  "source": "https://aka.doubaocdn.com/s/4bUrl8pYNm"
 }

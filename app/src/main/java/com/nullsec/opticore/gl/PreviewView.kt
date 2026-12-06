@@ -550,6 +550,17 @@ uniform mat2 uRot;
 uniform vec2 uUvScale;
 uniform vec2 uUvOffset;
 out vec2 vUv;
+// 与成片同一条胶片曲线的取景版：sRGB 解码 → ACES 拟合 → sRGB 编码。
+// 直接写 pow 太贵（Mali-G57 上 720p 每帧要多算六次 pow），烘成 32 级查表又要
+// 赌驱动对常量数组动态索引的实现，所以这里用拟合好的有理函数：
+// 最大绝对误差 0.003（不到 0.8/255），分母在整个 [0,1] 上都为正。
+//   f(x) = (a0 + a1·x + a2·x²) / (1 + b1·x + b2·x²)
+float filmic(float x) {
+    float t = clamp(x, 0.0, 1.0);
+    float num = -0.001582 + t * (0.183761 + t * 2.988319);
+    float den = 1.0 + t * (-0.932888 + t * 3.426582);
+    return clamp(num / max(den, 1e-3), 0.0, 1.0);
+}
 void main(){
     vec2 uv0 = aPos * 0.5 + 0.5;
     vec4 t = uTexMatrix * vec4(uv0, 0.0, 1.0);
@@ -757,9 +768,10 @@ void main(){
         c += vec3(clamp(d * gate * uSharp * 1.6, -0.06, 0.06));
     }
 
-    // 高光肩部：只压 0.72 以上，滚降而不是硬切，天空和灯不会再糊成一块白
-    vec3 sh = max(c - 0.72, 0.0);
-    c = min(c, 0.72) + sh / (1.0 + sh * 1.7);
+    // 胶片曲线：取景以前只做了一段高光肩部，中间调是"平"的，成片却走了 ACES，
+    // 于是取景看到的和拍到的永远差一截。这里把成片那条曲线搬进来，
+    // 每通道各走一次，取景与成片的明暗关系就真的一致了。
+    c = vec3(filmic(c.r), filmic(c.g), filmic(c.b));
 
     if (uSoft > 0.001) {
         c += uSoft * smoothstep(0.72, 1.0, luma(c)) * 0.12;
