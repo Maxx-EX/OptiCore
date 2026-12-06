@@ -1106,9 +1106,18 @@ class MainActivity : Activity() {
             buildPanel()
             wrapPanelRows()
             panel.requestLayout()
-            toast(if (denoise > 0.001f) "色度降噪：" + denoiseLabel().removePrefix("降噪 ") else "色度降噪已关闭")
+            toast(if (denoise > 0.001f) "降噪：" + denoiseLabel().removePrefix("降噪 ") + "（按区域自适应）" else "降噪已关闭")
         })
         panel.addView(domainRow)
+        if (denoise > 0.001f) {
+            panel.addView(TextView(this).apply {
+                text = "降噪按区域分配：雾、天空、墙面这类平坦低反差区加压去噪；招牌字、屋瓦、织物这类高反差结构自动减量保护。不用手动切档。"
+                setTextColor(Look.p.textSoft)
+                textSize = 10f
+                setPadding(dp(16), dp(2), dp(16), dp(2))
+                setLineSpacing(dp(2).toFloat(), 1f)
+            })
+        }
 
         val toneRow = row()
         listOf(0f, 0.35f, 0.7f).forEach { v ->

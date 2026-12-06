@@ -502,6 +502,7 @@ namespace oc {
                     const int x1 = std::min(qw - 2, x0 + TS - 1);
                     const int y1 = std::min(qh - 2, y0 + TS - 1);
                     double sy = 0.0;
+                    double svar = 0.0;
                     int cnt = 0;
                     lap.clear();
                     for (int y = std::max(1, y0); y <= y1; ++y) {
@@ -510,6 +511,7 @@ namespace oc {
                             lap.push_back(std::fabs(4.f * g.cb[i] - g.cb[i - 1] - g.cb[i + 1]
                                                     - g.cb[i - qw] - g.cb[i + qw]));
                             sy += g.yl[i];
+                            svar += g.var[i];
                             cnt++;
                         }
                     }
@@ -523,8 +525,21 @@ namespace oc {
                     const float prior = sigPrior * (1.f + 1.6f * dark);
                     float su = std::max(meas, prior);
                     float sv = su * 1.18f;
-                    su = clampf(su, g.sigU * 0.55f, g.sigU * 1.8f);
-                    sv = clampf(sv, g.sigV * 0.55f, g.sigV * 1.8f);
+
+                    // 内容感知：同一张图里，雾、天空、墙面是"平坦低反差"，噪点全暴露；
+                    // 招牌字、屋瓦缝、织物是"高反差结构"，一压就糊。
+                    // 用这一格的局部方差和噪声方差比来判断属于哪一类，再缩放 σ：
+                    // 平坦 → 多降（×1.45），有结构 → 少降（×0.62）。
+                    const float meanVar = (float) (svar / cnt);
+                    const float noiseVar = su * su * 4.f + 1e-9f;
+                    const float ratio = meanVar / noiseVar;
+                    const float flatK = clampf((6.0f - ratio) / 4.8f, 0.f, 1.f);
+                    const float structGain = 0.62f + 0.83f * flatK;
+                    su *= structGain;
+                    sv *= structGain;
+
+                    su = clampf(su, g.sigU * 0.45f, g.sigU * 2.0f);
+                    sv = clampf(sv, g.sigV * 0.45f, g.sigV * 2.0f);
                     g.tileU[(size_t) ty * g.tw + tx] = su;
                     g.tileV[(size_t) ty * g.tw + tx] = sv;
                 }

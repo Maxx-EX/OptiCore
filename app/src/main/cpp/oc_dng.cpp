@@ -170,6 +170,13 @@ namespace oc {
         ifd.push_back(e_short(50778, {21}));                 // CalibrationIlluminant1 = D65
         ifd.push_back(e_rational(50728, img.asShotNeutral, 3)); // AsShotNeutral
         ifd.push_back(e_short(50717, {(uint16_t) img.whiteLevel})); // WhiteLevel
+        // NoiseProfile：给后期软件一个噪声先验（按 ISO 推），它才好判断该降多少
+        {
+            const float isoRef = img.iso > 1.f ? img.iso : 100.f;
+            const float s = 0.0009f * std::sqrt(isoRef / 100.f);
+            const float np[3] = {s, s, s};
+            ifd.push_back(e_rational(51041, np, 3));             // NoiseProfile (S)
+        }
         const float blacklvl[3] = {0.f, 0.f, 0.f};
         ifd.push_back(e_rational(50714, blacklvl, 3));       // BlackLevel
         ifd.push_back(e_short(50829, {0, 0, (uint16_t) w, (uint16_t) h})); // ActiveArea
