@@ -916,8 +916,15 @@ namespace oc {
                 hazeA = clampf(aSum / (float) k, 0.08f, 0.95f);
 
                 veil.assign((size_t) vw * vh, 1.f);
+                // 雾浓度分层：暗通道均值相对大气光越高，说明整幅都糊在同一层雾里。
+                // 浓雾多给一点力度，薄雾少给一点，同一个"轻/重"在两天的天气里都讲得通。
+                float meanDark = 0.f;
+                for (size_t i = 0; i < nv; ++i) meanDark += dark[i];
+                meanDark = (nv > 0) ? (meanDark / (float) nv) / std::max(hazeA, 1e-3f) : 0.35f;
+                const float density = clampf((meanDark - 0.22f) / 0.55f, 0.f, 1.f);
+                const float omega = 0.58f + 0.32f * density;   // 0.58（薄雾）→ 0.90（浓雾）
                 for (size_t i = 0; i < nv; ++i) {
-                    float t = 1.f - 0.72f * tp.haze * (dark[i] / hazeA);
+                    float t = 1.f - omega * tp.haze * (dark[i] / hazeA);
                     veil[i] = clampf(t, 0.30f, 1.f);
                 }
                 // 3×3 取小再取均值：先把透射率压一档（去白边），再抹平块状
@@ -1312,7 +1319,11 @@ namespace oc {
             }
             // 门限和增益一起随噪声走：只抬门限，弱边缘会被整段砍掉；只降增益，噪声边缘仍在。
             const float thr = clampf(0.0016f + 1.15f * sigY, 0.0016f, 0.022f);
-            const float amt = tp.sharpen * clampf(1.30f - 9.f * sigY, 0.35f, 1.30f);
+            // 高 ISO 上锐化会把颗粒一起顶出来，"塑料味"多半是这时候来的。
+            // 1000 以上逐步收力，到 3000 收掉四成半，纹理还在，噪点不冒头。
+            const float isoK = clampf(1.f - 0.45f * clampf((tp.iso - 800.f) / 2200.f, 0.f, 1.f),
+                                      0.55f, 1.f);
+            const float amt = tp.sharpen * clampf(1.30f - 9.f * sigY, 0.35f, 1.30f) * isoK;
             // 中尺度层：1/4 降采样 → 盒式平滑 → 双线性插回。
             // 等价于大半径模糊，但只在一帧 1/16 的像素上算，几乎不花时间。
             // 单靠 3×3 小半径锐化，线条只会变得"硬"而不"实"，这就是塑料味的来源。

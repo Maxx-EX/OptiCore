@@ -1,14 +1,14 @@
 {
-  "versionCode": 40,
-  "versionName": "1.16.0",
+  "versionCode": 41,
+  "versionName": "1.17.0",
   "date": "2026-12-06",
   "size": "3.3 MB",
-  "apk": "https://aka.doubaocdn.com/s/4JUbd4Wgmw",
+  "apk": "https://aka.doubaocdn.com/s/KHmYiWvznL",
   "notes": [
-    "局部色调映射基底改用引导滤波：暗部提亮在硬边界处不再被亮侧带偏",
-    "光晕专项回归：边界内侧与暗区远处的提亮差从 14 级收到 6 级",
-    "扩容回归测试台到单帧/多帧/HDR/RAW/位图后处理六个入口，全部通过",
-    "承接 1.15.0：未初始化增益表导致的黑帧已根治"
+    "去雾按雾浓度分层：薄雾 ω=0.58、浓雾 ω=0.90，同一个档位在不同天气里都合理",
+    "雾浓度由暗通道均值相对大气光推算，不再靠固定系数",
+    "锐化随 ISO 收力：1000 以上逐步降，3000 收到 45%，压住高感颗粒被一起顶出的塑料味",
+    "回归测试台 11 项全绿（含硬边界光晕专项）"
   ],
-  "source": "https://aka.doubaocdn.com/s/WdML36EtOh"
+  "source": "https://aka.doubaocdn.com/s/K0M52sjwzi"
 }
