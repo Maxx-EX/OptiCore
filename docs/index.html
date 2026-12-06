@@ -244,7 +244,7 @@ footer{border-top:1px solid var(--line);padding:44px 0 60px}
       OpenGL ES 3.1 负责每一帧的颜色——没有套壳，没有第三方滤镜库。
     </p>
     <div class="cta reveal">
-      <a class="btn btn-p" href="#download">下载 APK <small>v1.32.0</small></a>
+      <a class="btn btn-p" href="#download">下载 APK <small>v1.33.0</small></a>
       <a class="btn btn-g" href="https://github.com/Maxx-EX/OptiCore" target="_blank" rel="noopener">查看源码</a>
     </div>
 
@@ -421,12 +421,12 @@ footer{border-top:1px solid var(--line);padding:44px 0 60px}
     <p class="sub reveal">debug 签名，可直接侧载。首次启动需要相机与麦克风权限，拒绝麦克风只影响录像声音。</p>
 
     <div class="dlbox reveal">
-      <h3>OptiCore 1.32.0</h3>
+      <h3>OptiCore 1.33.0</h3>
       <div class="meta">APK · 3.3 MB · arm64-v8a + armeabi-v7a · 2026-12-06</div>
       <div class="dlrow">
-        <a class="btn btn-p" href="https://aka.doubaocdn.com/s/gP1GXWr26c">下载 APK</a>
-        <a class="btn btn-g" href="https://aka.doubaocdn.com/s/KUK64zMgwk">源码包</a>
-        <a class="btn btn-g" href="OptiCore-公式手册-1.32.pdf">公式手册 PDF</a>
+        <a class="btn btn-p" href="https://aka.doubaocdn.com/s/rDO2Sivm3R">下载 APK</a>
+        <a class="btn btn-g" href="https://aka.doubaocdn.com/s/H5QN3dA0t7">源码包</a>
+        <a class="btn btn-g" href="OptiCore-公式手册-1.33.pdf">公式手册 PDF</a>
         <a class="btn btn-g" href="https://github.com/Maxx-EX/OptiCore" target="_blank" rel="noopener">GitHub</a>
       </div>
       <p class="note">
@@ -442,6 +442,15 @@ footer{border-top:1px solid var(--line);padding:44px 0 60px}
     <div class="slabel reveal">05 — CHANGELOG</div>
     <h2 class="reveal">更新日志</h2>
     <div class="timeline reveal">
+      <div class="ver">
+        <div class="vh"><span class="v">1.33.0</span><span class="d">2026-12-06</span></div>
+        <ul>
+          <li>堆栈分配前先算内存（13MP 一帧累加器 157MB），超预算降级单帧而非被系统杀</li>
+          <li>叠加 MemAvailable 判定，留 2.2 倍余量；native 侧不再依赖异常（-fno-exceptions 下也没有）</li>
+          <li>大于 10MP 的图堆栈帧数 8→4：σ 只差 0.146σ₁，时间省一半</li>
+          <li>JNI 全入口几何校验，8 项防爆测试 8/8 通过</li>
+        </ul>
+      </div>
       <div class="ver">
         <div class="vh"><span class="v">1.32.0</span><span class="d">2026-12-06</span></div>
         <ul>

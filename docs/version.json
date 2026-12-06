@@ -1,14 +1,15 @@
 {
-  "versionCode": 56,
-  "versionName": "1.32.0",
+  "versionCode": 57,
+  "versionName": "1.33.0",
   "date": "2026-12-06",
   "size": "3.4 MB",
-  "apk": "https://aka.doubaocdn.com/s/gP1GXWr26c",
+  "apk": "https://aka.doubaocdn.com/s/rDO2Sivm3R",
   "notes": [
-    "夜间降噪半分辨率化（NS-OR-6）：抽 1/2 网格平滑，差値双线性插回",
-    "ISO<2000 走半分辨率：13MP 单帧 7.06s → 5.76s，且更干净（σ 5.84 → 4.75）",
-    "ISO≥2000 仍全分辨率：夜拍颗粒不能被尺度吃掉",
-    "公式手册补 13.6 节：半分辨率降噪的推导、σ/2 门限与实测对照"
+    "稳定性：堆栈分配前先算内存，13MP 一次 157MB，超预算降级单帧而不是被系统杀",
+    "按 MemAvailable 二次判定，留 2.2 倍余量",
+    "大于 10MP 的图堆栈帧数降到 4：σ 只差 0.146σ₁，时间省一半",
+    "JNI 全部入口加几何校验，8 项防爆测试全通过",
+    "公式手册补 16 章：内存预算、帧数收益、降级链"
   ],
-  "source": "https://aka.doubaocdn.com/s/KUK64zMgwk"
+  "source": "https://aka.doubaocdn.com/s/H5QN3dA0t7"
 }

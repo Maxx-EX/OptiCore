@@ -104,8 +104,13 @@ Java_com_nullsec_opticore_core_Native_processYuv(
     float *lutBuf = nullptr;
     fill_tail(t, env, gains, ccm, exposure, contrast, saturation, temp, tint, sharpen,
               denoise, iso, shadow, haze, lut, &lutSize, &lutBuf);
-    bool ok = oc::process_yuv(Y, U, V, w, h, yStride, uvStride, uvPixelStride,
-                              out, t, keepLinear == JNI_TRUE);
+    if (w <= 0 || h <= 0 || w > 20000 || h > 20000 || yStride < w || uvStride < 1) {
+        LOGE("processYuv: bad geometry %dx%d stride %d/%d", w, h, yStride, uvStride);
+        if (lutBuf) env->ReleaseFloatArrayElements(lut, lutBuf, JNI_ABORT);
+        return JNI_FALSE;
+    }
+    const bool ok = oc::process_yuv(Y, U, V, w, h, yStride, uvStride, uvPixelStride,
+                                    out, t, keepLinear == JNI_TRUE);
     if (lutBuf) env->ReleaseFloatArrayElements(lut, lutBuf, JNI_ABORT);
     return ok ? JNI_TRUE : JNI_FALSE;
 }
@@ -132,8 +137,13 @@ Java_com_nullsec_opticore_core_Native_processRaw(
     float *lutBuf = nullptr;
     fill_tail(t, env, gains, ccm, exposure, contrast, saturation, temp, tint, sharpen,
               denoise, iso, shadow, haze, lut, &lutSize, &lutBuf);
-    bool ok = oc::process_raw(raw, w, h, rowStrideBytes, cfa, black, white,
-                              out, t, keepLinear == JNI_TRUE);
+    if (w <= 0 || h <= 0 || w > 20000 || h > 20000 || rowStrideBytes <= 0) {
+        LOGE("processRaw: bad geometry %dx%d stride %d", w, h, rowStrideBytes);
+        if (lutBuf) env->ReleaseFloatArrayElements(lut, lutBuf, JNI_ABORT);
+        return JNI_FALSE;
+    }
+    const bool ok = oc::process_raw(raw, w, h, rowStrideBytes, cfa, black, white,
+                                    out, t, keepLinear == JNI_TRUE);
     if (lutBuf) env->ReleaseFloatArrayElements(lut, lutBuf, JNI_ABORT);
     return ok ? JNI_TRUE : JNI_FALSE;
 }
@@ -188,9 +198,9 @@ Java_com_nullsec_opticore_core_Native_setDngCrop(JNIEnv *, jobject, jfloat aspec
     oc::set_dng_crop(aspect);
 }
 
-JNIEXPORT void JNICALL
+JNIEXPORT jboolean JNICALL
 Java_com_nullsec_opticore_core_Native_stackBegin(JNIEnv *, jobject, jint w, jint h) {
-    oc::stack_begin(w, h);
+    return oc::stack_begin(w, h) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL
@@ -201,6 +211,7 @@ Java_com_nullsec_opticore_core_Native_stackAdd(
     auto *U = (const uint8_t *) env->GetDirectBufferAddress(uBuf);
     auto *V = (const uint8_t *) env->GetDirectBufferAddress(vBuf);
     if (!Y || !U || !V) return;
+    if (w <= 0 || h <= 0 || yStride < w || uvStride < 1) return;
     oc::stack_add(Y, U, V, w, h, yStride, uvStride, uvPixelStride);
 }
 
@@ -219,7 +230,7 @@ Java_com_nullsec_opticore_core_Native_stackFinish(
     float *lutBuf = nullptr;
     fill_tail(t, env, gains, ccm, exposure, contrast, saturation, temp, tint, sharpen,
               denoise, iso, shadow, haze, lut, &lutSize, &lutBuf);
-    bool ok = oc::stack_finish(out, t, keepLinear == JNI_TRUE);
+    const bool ok = oc::stack_finish(out, t, keepLinear == JNI_TRUE);
     if (lutBuf) env->ReleaseFloatArrayElements(lut, lutBuf, JNI_ABORT);
     return ok ? JNI_TRUE : JNI_FALSE;
 }
@@ -237,6 +248,7 @@ Java_com_nullsec_opticore_core_Native_hdrAdd(
     auto *U = (const uint8_t *) env->GetDirectBufferAddress(uBuf);
     auto *V = (const uint8_t *) env->GetDirectBufferAddress(vBuf);
     if (!Y || !U || !V) return;
+    if (w <= 0 || h <= 0 || yStride < w) return;
     oc::hdr_add(Y, U, V, w, h, yStride, uvStride, uvPixelStride, gain);
 }
 

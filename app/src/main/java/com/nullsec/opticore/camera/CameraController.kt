@@ -678,6 +678,8 @@ class CameraController(private val ctx: Context) {
         var accW = 0
         var accH = 0
         var started = false
+        var stackOk = true
+        var firstFrame: Frame? = null      // 堆栈分配失败时的降级用帧
         var left = n
         runCatching {
             r.setOnImageAvailableListener({ ir ->
@@ -688,10 +690,19 @@ class CameraController(private val ctx: Context) {
                     if (f != null) {
                         if (!started) {
                             accW = f.w; accH = f.h
-                            Native.stackBegin(f.w, f.h)
+                            // 大图先算内存：一帧 13MP 的累加器 157MB，不够就降级单帧，
+                            // 而不是让 native 分配失败把进程带走。
+                            stackOk = runCatching { Native.stackBegin(f.w, f.h) }.getOrDefault(false)
                             started = true
+                            if (!stackOk) firstFrame = f
+                            // 大图少堆几帧：13MP 上 4 帧的降噪已经到位，8 帧只是多花三倍时间
+                            if (f.w * f.h > 10_000_000 && left > 4) left = 4
                         }
-                        Native.stackAdd(f.y, f.u, f.v, f.w, f.h, f.yStride, f.uStride, f.uPixel)
+                        if (stackOk) {
+                            runCatching {
+                                Native.stackAdd(f.y, f.u, f.v, f.w, f.h, f.yStride, f.uStride, f.uPixel)
+                            }.onFailure { onFail("堆栈累加失败：${it.message}") }
+                        }
                     }
                 }
                 left--
@@ -706,6 +717,19 @@ class CameraController(private val ctx: Context) {
                         try {
                             if (!started) { onFail("未取到帧"); return@execute }
                             val out = directBuffer(accW * accH * 4)
+                            if (!stackOk) {
+                                // 降级：只处理第一帧，功能不残缺，只是少一点降噪
+                                val f0 = firstFrame
+                                if (f0 == null) { onFail("内存不足且无可用帧"); return@execute }
+                                val ok1 = Native.processYuv(
+                                    f0.y, f0.u, f0.v, f0.w, f0.h, f0.yStride, f0.uStride, f0.uPixel,
+                                    out, neutralGains, neutralCcm, evScale, contrast, saturation,
+                                    temp, tint, sharpen, denoise, lastIso.toFloat(), shadow, haze, lut, wantDng
+                                )
+                                if (!ok1) { onFail("单帧处理失败"); return@execute }
+                                saveRgba(out, f0.w, f0.h, wantDng, ccm, gains, onDone, onFail)
+                                return@execute
+                            }
                             // YUV 堆栈同样是 ISP 成品帧，颜色校正用中性值，避免二次白平衡
                             val ok = Native.stackFinish(
                                 out, neutralGains, neutralCcm, evScale, contrast, saturation, temp, tint,

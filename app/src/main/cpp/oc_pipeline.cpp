@@ -2697,8 +2697,30 @@ namespace oc {
             o[2] = clampf((yy - 16.f) * 1.164f + 2.112f * u, 0.f, 255.f) / 255.f;
         }
 
-    void stack_begin(int w, int h) {
+    /** 内存预算：一帧 13MP 的 float 累加器就是 157MB，8 帧的中间量会直接把进程打穿。
+     *  这里在分配前做一次硬检查，超预算返回 false，由 Kotlin 侧降级成单帧拍摄。 */
+    bool stack_begin(int w, int h) {
         std::lock_guard<std::mutex> lock(gLock);
+        if (w <= 0 || h <= 0 || w > 20000 || h > 20000) return false;
+        const double accBytes = (double) w * (double) h * 3.0 * sizeof(float);
+        if (accBytes > 176.0 * 1024.0 * 1024.0) return false;   // 单次分配上限 176MB
+        // 再看一眼系统还剩多少：Android 的 native 堆没有硬上限，真正的失败方式是
+        // malloc 拿到 nullptr → vector 直接 abort。宁可提前拒绝，降级成单帧。
+        {
+            FILE *f = fopen("/proc/meminfo", "r");
+            if (f) {
+                char line[128];
+                long long avail = 0;
+                while (fgets(line, sizeof(line), f)) {
+                    if (strncmp(line, "MemAvailable:", 13) == 0) {
+                        avail = atoll(line + 13) * 1024LL;
+                        break;
+                    }
+                }
+                fclose(f);
+                if (avail > 0 && (double) avail < accBytes * 2.2) return false;
+            }
+        }
         gStack.w = w;
         gStack.h = h;
         gStack.n = 0;
@@ -2711,6 +2733,7 @@ namespace oc {
         gStack.qw = w / 4;
         gStack.qh = h / 4;
         gStack.cnt.assign((size_t) gStack.qw * gStack.qh, 0);
+        return true;
     }
 
     void stack_add(const uint8_t *Y, const uint8_t *U, const uint8_t *V,

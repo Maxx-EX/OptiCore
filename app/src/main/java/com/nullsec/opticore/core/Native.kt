@@ -50,7 +50,7 @@ object Native {
         orientation: Int, exposureSec: Double, iso: Int, model: String
     ): Boolean
 
-    external fun stackBegin(width: Int, height: Int)
+    external fun stackBegin(width: Int, height: Int): Boolean
 
     external fun stackAdd(
         y: ByteBuffer, u: ByteBuffer, v: ByteBuffer,

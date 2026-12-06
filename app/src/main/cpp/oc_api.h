@@ -46,7 +46,7 @@ void set_dng_crop(float aspect);   // 传 0 关闭裁剪
 
 bool write_dng_cached(const char *path);
 
-void stack_begin(int w, int h);
+bool stack_begin(int w, int h);
 void stack_add(const uint8_t *Y, const uint8_t *U, const uint8_t *V,
                int w, int h, int yStride, int uvStride, int uvPixelStride);
 bool stack_finish(uint8_t *rgba, const OcTail &tail, bool keepLinear);
