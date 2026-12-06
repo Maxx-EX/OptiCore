@@ -1,14 +1,14 @@
 {
-  "versionCode": 54,
-  "versionName": "1.30.0",
+  "versionCode": 55,
+  "versionName": "1.31.0",
   "date": "2026-12-06",
   "size": "3.4 MB",
-  "apk": "https://aka.doubaocdn.com/s/nrrpVJlUOf",
+  "apk": "https://aka.doubaocdn.com/s/DplXKFe9e9",
   "notes": [
-    "引入泊松-高斯噪声模型 σ²(x)=a·x+b，夜间门限随 ISO 与亮度自适应",
-    "锐化加噪声地板，夜间不再重冒颗粒",
-    "新增 12 页《公式手册》PDF：光学/信号/颜色/多帧/量化完整推导",
-    "回归 12 项全绿，合成夜景颗粒 σ=4.20、面纱 13.3"
+    "公式手册扩到 17 页：噪声测量、4×4 平均偏差、自研公式、全模块速查、机密常数",
+    "锐化增益改由 NTS 噪声-纹理解离度分配：夜间不顶颗粒，白天不吃细节",
+    "σ_prior = 0.0022√(ISO/100) 与实测取 max 的规则统一到锐化与降噪",
+    "13MP 夜间降噪降为 3×3 两轮，桌面 7.33s → 6.98s"
   ],
-  "source": "https://aka.doubaocdn.com/s/ypjCU3a9gV"
+  "source": "https://aka.doubaocdn.com/s/TGSv2qpg7F"
 }

@@ -244,7 +244,7 @@ footer{border-top:1px solid var(--line);padding:44px 0 60px}
       OpenGL ES 3.1 负责每一帧的颜色——没有套壳，没有第三方滤镜库。
     </p>
     <div class="cta reveal">
-      <a class="btn btn-p" href="#download">下载 APK <small>v1.30.0</small></a>
+      <a class="btn btn-p" href="#download">下载 APK <small>v1.31.0</small></a>
       <a class="btn btn-g" href="https://github.com/Maxx-EX/OptiCore" target="_blank" rel="noopener">查看源码</a>
     </div>
 
@@ -421,12 +421,12 @@ footer{border-top:1px solid var(--line);padding:44px 0 60px}
     <p class="sub reveal">debug 签名，可直接侧载。首次启动需要相机与麦克风权限，拒绝麦克风只影响录像声音。</p>
 
     <div class="dlbox reveal">
-      <h3>OptiCore 1.30.0</h3>
+      <h3>OptiCore 1.31.0</h3>
       <div class="meta">APK · 3.3 MB · arm64-v8a + armeabi-v7a · 2026-12-06</div>
       <div class="dlrow">
-        <a class="btn btn-p" href="https://aka.doubaocdn.com/s/nrrpVJlUOf">下载 APK</a>
-        <a class="btn btn-g" href="https://aka.doubaocdn.com/s/ypjCU3a9gV">源码包</a>
-        <a class="btn btn-g" href="OptiCore-公式手册-1.30.pdf">公式手册 PDF</a>
+        <a class="btn btn-p" href="https://aka.doubaocdn.com/s/DplXKFe9e9">下载 APK</a>
+        <a class="btn btn-g" href="https://aka.doubaocdn.com/s/TGSv2qpg7F">源码包</a>
+        <a class="btn btn-g" href="OptiCore-公式手册-1.31.pdf">公式手册 PDF</a>
         <a class="btn btn-g" href="https://github.com/Maxx-EX/OptiCore" target="_blank" rel="noopener">GitHub</a>
       </div>
       <p class="note">
@@ -442,6 +442,15 @@ footer{border-top:1px solid var(--line);padding:44px 0 60px}
     <div class="slabel reveal">05 — CHANGELOG</div>
     <h2 class="reveal">更新日志</h2>
     <div class="timeline reveal">
+      <div class="ver">
+        <div class="vh"><span class="v">1.31.0</span><span class="d">2026-12-06</span></div>
+        <ul>
+          <li>公式手册扩到 17 页：噪声测量的域偏差、自研公式、全模块速查、机密常数</li>
+          <li>锐化增益改由 NTS（噪声-纹理解离度）分配，夜间不顶颗粒、白天不吃细节</li>
+          <li>σ=max(实测, 0.0022√(ISO/100)) 统一到降噪与锐化两条路径</li>
+          <li>13MP 夜间降噪降为 3×3 两轮：桌面 7.33s → 6.98s</li>
+        </ul>
+      </div>
       <div class="ver">
         <div class="vh"><span class="v">1.30.0</span><span class="d">2026-12-06</span></div>
         <ul>

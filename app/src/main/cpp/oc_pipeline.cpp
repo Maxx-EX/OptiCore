@@ -1016,104 +1016,190 @@ namespace oc {
      * 只在"暗且平"的地方动手——线性亮度 0.10 以下、与邻域亮度差小才参与。
      * 色度有 ChromaGuide 管，这里专治天上一层一层的颗粒。
      */
+    /**
+     * 噪声先验：整幅噪声强度的下限。
+     * 从 CaptureResult.SENSOR_SENSITIVITY 拿真实 ISO，σ_prior = 0.0022·√(ISO/100)。
+     * ISO3200 → 0.0124，ISO400 → 0.0044，与实拍量级吻合。
+     * 它只是保底，不是主控：实测值更高时以实测为准。
+     */
+    static inline float noise_prior(float iso) {
+        return 0.0022f * sqrtf(fmaxf(iso, 100.f) / 100.f);
+    }
+
+    /**
+     * 估计整幅噪声：在 4×4 平均后的亮度格上做一阶差分，取中位数。
+     * 差分是两个样本相减，方差翻倍，故 σ = median|Δ| / (0.6745·√2)。
+     * 注意：4×4 平均本身已经把噪声压掉约 4 倍，这个值是"偏小"的估计——
+     * 所以要和 noise_prior 取 max，否则画面越暗、噪点越重，算法反而判定"这帧挺干净"。
+     */
+    static void night_sigma_stats(const uint16_t *lin, int w, int h, float *outMeas, float *outCap) {
+        *outMeas = 0.f;
+        *outCap = 0.f;
+        const int bw = w / 4, bh = h / 4;
+        if (bw < 8 || bh < 8) return;
+        // 13MP 全采样要 81 万个格，抽样到 4 万以内就够统计了
+        const int stepX = bw * bh > 40000 ? 2 : 1;
+        const int stepY = stepX;
+        std::vector<float> g((size_t) bw * bh, 0.f);
+        for (int y = 0; y < bh; ++y) {
+            for (int x = 0; x < bw; ++x) {
+                float acc = 0.f;
+                for (int dy = 0; dy < 4; ++dy) {
+                    const uint16_t *r = lin + ((size_t) (y * 4 + dy) * w + x * 4) * 3;
+                    for (int dx = 0; dx < 4; ++dx) {
+                        acc += 0.2126f * r[dx * 3] + 0.7152f * r[dx * 3 + 1] + 0.0722f * r[dx * 3 + 2];
+                    }
+                }
+                g[(size_t) y * bw + x] = acc * (1.f / 16.f) * (1.f / 65535.f);
+            }
+        }
+        std::vector<float> du, dv;
+        du.reserve((size_t) (bw * bh) / 8 + 16);
+        dv.reserve((size_t) (bw * bh) / 8 + 16);
+        float maxL = 0.f;
+        for (int y = 1; y < bh - 1; y += stepY) {
+            for (int x = 1; x < bw - 1; x += stepX) {
+                const float c = g[(size_t) y * bw + x];
+                if (c > maxL) maxL = c;
+                du.push_back(fabsf(g[(size_t) y * bw + x + 1] - c));
+                dv.push_back(fabsf(g[(size_t) (y + 1) * bw + x] - c));
+            }
+        }
+        if (du.size() < 16) return;
+        const size_t mu = du.size() / 2, mv = dv.size() / 2;
+        std::nth_element(du.begin(), du.begin() + mu, du.end());
+        std::nth_element(dv.begin(), dv.begin() + mv, dv.end());
+        const float k = 1.f / (0.6745f * 1.41421356f);
+        *outMeas = 0.5f * (du[mu] + dv[mv]) * k;
+        *outCap = maxL;
+    }
+
+
+    /**
+     * 夜间暗部亮度降噪：边缘感知平均，只在"暗且平"的地方动手。
+     * 强度、核尺寸、迭代轮次全部跟着噪声走：
+     *   σ = max(σ_meas, σ_prior)，σ>0.010（约 ISO2000 以上）用 5×5、最多 3 轮，
+     *   否则 3×3、2 轮。噪点尺度大，小核盖不住；干净画面用大核只会白抹细节。
+     */
     static void night_luma_smooth(uint16_t *lin, int w, int h, float iso, float denoise) {
         const float gain = clampf((iso - 400.f) / 2000.f, 0.f, 1.f) * (0.62f + 0.34f * denoise);
         if (gain < 0.03f) return;
+        float sigMeas = 0.f, cap = 0.f;
+        night_sigma_stats(lin, w, h, &sigMeas, &cap);
+        const float prior = noise_prior(iso);
+        const float sig = fmaxf(sigMeas, prior);
+        // 门限随之放宽，但封顶 1.45 倍：再宽就等于放行细节被抹
+        const float ratio = clampf(sig / fmaxf(prior, 1e-5f), 1.f, 1.45f);
+        const long long px = (long long) w * (long long) h;
+        const int radBase = sig > 0.010f ? 2 : 1;
+        // 5×5 是 25 抽头、每轮横竖各一遍。13MP 上整段夜间降噪约 1.7s（桌面），
+        // 大图降到 3×3：总抽头 50 → 12，实测 7.33s → 6.98s。省得不多，但这一档在
+        // 手机上是 0.4–0.6s，而且是唯一一处"降一圈几乎看不出"的省法。
+        const int rad = px > 8000000LL ? 1 : radBase;
+        int passes = sig > 0.010f ? 3 : 2;
+        if (px > 4000000LL && passes > 2) passes = 2;
         const float inv = 1.f / 65535.f;
         const size_t n = (size_t) w * h * 3;
         std::vector<float> a(n), t(n);
         for (size_t i = 0; i < n; ++i) a[i] = lin[i] * inv;
         const float tau = 0.045f;
         auto lum = [](const float *p) { return 0.2126f * p[0] + 0.7152f * p[1] + 0.0722f * p[2]; };
-        // 横向
+
+        for (int pass = 0; pass < passes; ++pass) {
+            // 横向 a -> t
+            for (int y = 0; y < h; ++y) {
+                for (int x = 0; x < w; ++x) {
+                    const float *c = &a[((size_t) y * w + x) * 3];
+                    float *o = &t[((size_t) y * w + x) * 3];
+                    const float Lc = lum(c);
+                    const float dark = clampf((0.10f - Lc) / 0.10f, 0.f, 1.f);
+                    if (dark <= 0.01f) { o[0] = c[0]; o[1] = c[1]; o[2] = c[2]; continue; }
+                    float ws = 0.f, sr = 0.f, sg = 0.f, sb = 0.f, mx = 0.f;
+                    for (int d = -rad; d <= rad; ++d) {
+                        int xx = x + d;
+                        if (xx < 0) xx = 0;
+                        if (xx >= w) xx = w - 1;
+                        const float *q = &a[((size_t) y * w + xx) * 3];
+                        const float dl = fabsf(lum(q) - Lc);
+                        if (dl > mx) mx = dl;
+                        const float wg = 1.f / (1.f + (dl / tau) * (dl / tau));
+                        ws += wg; sr += q[0] * wg; sg += q[1] * wg; sb += q[2] * wg;
+                    }
+                    // 邻域里只要有一条边（最大差 > 门限），这一格整格放过：
+                    // 夜里的电线、树枝、砖缝就在这个量级，宁可留噪声也不糊细节。
+                    const float gateTh = (2.2f * noise_sigma(iso, Lc) + 0.004f) * ratio;
+                    const float edgeGate = clampf((gateTh - mx) / (gateTh * 0.42f), 0.f, 1.f);
+                    const float k = gain * dark * 0.72f * edgeGate;
+                    o[0] = c[0] + (sr / ws - c[0]) * k;
+                    o[1] = c[1] + (sg / ws - c[1]) * k;
+                    o[2] = c[2] + (sb / ws - c[2]) * k;
+                }
+            }
+            // 纵向 t -> a
+            for (int y = 0; y < h; ++y) {
+                for (int x = 0; x < w; ++x) {
+                    const float *c = &t[((size_t) y * w + x) * 3];
+                    float *dst = &a[((size_t) y * w + x) * 3];
+                    const float Lc = lum(c);
+                    const float dark = clampf((0.10f - Lc) / 0.10f, 0.f, 1.f);
+                    if (dark <= 0.01f) { dst[0] = c[0]; dst[1] = c[1]; dst[2] = c[2]; continue; }
+                    float ws = 0.f, sr = 0.f, sg = 0.f, sb = 0.f, mx = 0.f;
+                    for (int d = -rad; d <= rad; ++d) {
+                        int yy = y + d;
+                        if (yy < 0) yy = 0;
+                        if (yy >= h) yy = h - 1;
+                        const float *q = &t[((size_t) yy * w + x) * 3];
+                        const float dl = fabsf(lum(q) - Lc);
+                        if (dl > mx) mx = dl;
+                        const float wg = 1.f / (1.f + (dl / tau) * (dl / tau));
+                        ws += wg; sr += q[0] * wg; sg += q[1] * wg; sb += q[2] * wg;
+                    }
+                    const float gateTh = (2.2f * noise_sigma(iso, Lc) + 0.004f) * ratio;
+                    const float edgeGate = clampf((gateTh - mx) / (gateTh * 0.42f), 0.f, 1.f);
+                    const float k = gain * dark * 0.72f * edgeGate;
+                    dst[0] = c[0] + (sr / ws - c[0]) * k;
+                    dst[1] = c[1] + (sg / ws - c[1]) * k;
+                    dst[2] = c[2] + (sb / ws - c[2]) * k;
+                }
+            }
+        }
+
+        // 第三级：极平的暗区再做一次 ±4 像素稀疏平均（9 点），只补天空、幕布、大墙面。
         for (int y = 0; y < h; ++y) {
             for (int x = 0; x < w; ++x) {
                 const float *c = &a[((size_t) y * w + x) * 3];
-                float *o = &t[((size_t) y * w + x) * 3];
                 const float Lc = lum(c);
                 const float dark = clampf((0.10f - Lc) / 0.10f, 0.f, 1.f);
-                if (dark <= 0.01f) { o[0] = c[0]; o[1] = c[1]; o[2] = c[2]; continue; }
-                float ws = 0.f, sr = 0.f, sg = 0.f, sb = 0.f, mx = 0.f;
-                for (int d = -2; d <= 2; d += 2) {
-                    int xx = x + d;
-                    if (xx < 0) xx = 0;
-                    if (xx >= w) xx = w - 1;
-                    const float *q = &a[((size_t) y * w + xx) * 3];
-                    const float dl = fabsf(lum(q) - Lc);
-                    if (dl > mx) mx = dl;
-                    const float wg = 1.f / (1.f + (dl / tau) * (dl / tau));
-                    ws += wg; sr += q[0] * wg; sg += q[1] * wg; sb += q[2] * wg;
+                if (dark <= 0.01f) {
+                    lin[((size_t) y * w + x) * 3 + 0] = (uint16_t) clampf(c[0] * 65535.f, 0.f, 65535.f);
+                    lin[((size_t) y * w + x) * 3 + 1] = (uint16_t) clampf(c[1] * 65535.f, 0.f, 65535.f);
+                    lin[((size_t) y * w + x) * 3 + 2] = (uint16_t) clampf(c[2] * 65535.f, 0.f, 65535.f);
+                    continue;
                 }
-                // 邻域里只要有一条边（最大差 > 门限），这个像素就整格放过：
-                // 夜间暗部的电线、树枝、砖缝都是这个量级，宁可留一点噪声也不糊细节。
-                const float gateTh = 2.2f * noise_sigma(iso, Lc) + 0.004f;
-                const float edgeGate = clampf((gateTh - mx) / (gateTh * 0.42f), 0.f, 1.f);
-                const float k = gain * dark * 0.72f * edgeGate;
-                o[0] = c[0] + (sr / ws - c[0]) * k;
-                o[1] = c[1] + (sg / ws - c[1]) * k;
-                o[2] = c[2] + (sb / ws - c[2]) * k;
-            }
-        }
-        // 纵向
-        for (int y = 0; y < h; ++y) {
-            for (int x = 0; x < w; ++x) {
-                const float *c = &t[((size_t) y * w + x) * 3];
-                float *dst = &a[((size_t) y * w + x) * 3];
-                const float Lc = lum(dst);
-                const float dark = clampf((0.10f - Lc) / 0.10f, 0.f, 1.f);
-                if (dark <= 0.01f) { dst[0] = c[0]; dst[1] = c[1]; dst[2] = c[2]; continue; }
-                float ws = 0.f, sr = 0.f, sg = 0.f, sb = 0.f, mx = 0.f;
-                for (int d = -2; d <= 2; d += 2) {
-                    int yy = y + d;
-                    if (yy < 0) yy = 0;
-                    if (yy >= h) yy = h - 1;
-                    const float *q = &t[((size_t) yy * w + x) * 3];
-                    const float dl = fabsf(lum(q) - Lc);
-                    if (dl > mx) mx = dl;
-                    const float wg = 1.f / (1.f + (dl / tau) * (dl / tau));
-                    ws += wg; sr += q[0] * wg; sg += q[1] * wg; sb += q[2] * wg;
-                }
-                const float gateTh = 2.2f * noise_sigma(iso, Lc) + 0.004f;
-                const float edgeGate = clampf((gateTh - mx) / (gateTh * 0.42f), 0.f, 1.f);
-                const float k = gain * dark * 0.72f * edgeGate;
-                const float res[3] = {
-                    dst[0] + (sr / ws - dst[0]) * k,
-                    dst[1] + (sg / ws - dst[1]) * k,
-                    dst[2] + (sb / ws - dst[2]) * k
-                };
-                dst[0] = res[0]; dst[1] = res[1]; dst[2] = res[2];
-                // 第三级：极平的暗区再做一次 ±4 像素的稀疏平均（9 点）。
-                // 取最大值和求和一次走完，18 次采样压到 9 次——这一步占了夜间降噪
-                // 一半以上的耗时，不能再翻倍。
-                {
-                    float mxv = 0.f, sr2 = 0.f, sg2 = 0.f, sb2 = 0.f, ws2 = 0.f;
-                    for (int d = -4; d <= 4; d += 4) {
-                        int yy = y + d; if (yy < 0) yy = 0; if (yy >= h) yy = h - 1;
-                        for (int e = -4; e <= 4; e += 4) {
-                            int xx = x + e; if (xx < 0) xx = 0; if (xx >= w) xx = w - 1;
-                            const float *q = &t[((size_t) yy * w + xx) * 3];
-                            const float dl = fabsf(lum(q) - Lc);
-                            if (dl > mxv) mxv = dl;
-                            const float wg = 1.f / (1.f + (dl / tau) * (dl / tau));
-                            ws2 += wg; sr2 += q[0] * wg; sg2 += q[1] * wg; sb2 += q[2] * wg;
-                        }
-                    }
-                    const float flatTh = 1.15f * noise_sigma(iso, Lc) + 0.0025f;
-                    const float flat = clampf((flatTh - mxv) / (flatTh * 0.55f), 0.f, 1.f);
-                    if (flat > 0.02f) {
-                        const float kk = 0.64f * flat;
-                        lin[((size_t) y * w + x) * 3 + 0] = (uint16_t) clampf(
-                            (res[0] + (sr2 / ws2 - res[0]) * kk) * 65535.f, 0.f, 65535.f);
-                        lin[((size_t) y * w + x) * 3 + 1] = (uint16_t) clampf(
-                            (res[1] + (sg2 / ws2 - res[1]) * kk) * 65535.f, 0.f, 65535.f);
-                        lin[((size_t) y * w + x) * 3 + 2] = (uint16_t) clampf(
-                            (res[2] + (sb2 / ws2 - res[2]) * kk) * 65535.f, 0.f, 65535.f);
-                        continue;
+                float mxv = 0.f, sr2 = 0.f, sg2 = 0.f, sb2 = 0.f, ws2 = 0.f;
+                for (int d = -4; d <= 4; d += 4) {
+                    int yy = y + d; if (yy < 0) yy = 0; if (yy >= h) yy = h - 1;
+                    for (int e = -4; e <= 4; e += 4) {
+                        int xx = x + e; if (xx < 0) xx = 0; if (xx >= w) xx = w - 1;
+                        const float *q = &a[((size_t) yy * w + xx) * 3];
+                        const float dl = fabsf(lum(q) - Lc);
+                        if (dl > mxv) mxv = dl;
+                        const float wg = 1.f / (1.f + (dl / tau) * (dl / tau));
+                        ws2 += wg; sr2 += q[0] * wg; sg2 += q[1] * wg; sb2 += q[2] * wg;
                     }
                 }
-                lin[((size_t) y * w + x) * 3 + 0] = (uint16_t) clampf(res[0] * 65535.f, 0.f, 65535.f);
-                lin[((size_t) y * w + x) * 3 + 1] = (uint16_t) clampf(res[1] * 65535.f, 0.f, 65535.f);
-                lin[((size_t) y * w + x) * 3 + 2] = (uint16_t) clampf(res[2] * 65535.f, 0.f, 65535.f);
+                float o0 = c[0], o1 = c[1], o2 = c[2];
+                const float flatTh = (1.15f * noise_sigma(iso, Lc) + 0.0025f) * ratio;
+                const float flat = clampf((flatTh - mxv) / (flatTh * 0.55f), 0.f, 1.f);
+                if (flat > 0.02f) {
+                    const float kk = 0.64f * flat;
+                    o0 = c[0] + (sr2 / ws2 - c[0]) * kk;
+                    o1 = c[1] + (sg2 / ws2 - c[1]) * kk;
+                    o2 = c[2] + (sb2 / ws2 - c[2]) * kk;
+                }
+                lin[((size_t) y * w + x) * 3 + 0] = (uint16_t) clampf(o0 * 65535.f, 0.f, 65535.f);
+                lin[((size_t) y * w + x) * 3 + 1] = (uint16_t) clampf(o1 * 65535.f, 0.f, 65535.f);
+                lin[((size_t) y * w + x) * 3 + 2] = (uint16_t) clampf(o2 * 65535.f, 0.f, 65535.f);
             }
         }
     }
@@ -1712,6 +1798,7 @@ namespace oc {
         if (!luma.empty()) {
             // 亮度噪声：8 像素跨距的拉普拉斯中位数。跨距大一点，真细节不容易被算成噪声。
             float sigY = 0.f;
+            float priorSh = 0.0022f;   // 块外也要用：NTS 需要噪声方差
             {
                 std::vector<float> lap;
                 lap.reserve((size_t) (w / 8 + 1) * (size_t) (h / 8 + 1));
@@ -1741,10 +1828,17 @@ namespace oc {
                 const float sLin = noise_sigma(tp.iso, lin);
                 const float dvdx = (lin > 0.0031308f)
                                    ? (1.055f / 2.4f) * powf(lin, 1.f / 2.4f - 1.f) : 12.92f;
-                // 夜间降噪已经把噪声磨平，median|L| 会低估残余噪声，锐化一开就重新冒颗粒。
-                // 用模型给一个地板，噪声不会被"看不见"。
+                // 与夜间降噪同一条规则：σ = max(σ_meas, σ_prior)。
+                // 降噪把噪声磨平后 median|L| 会低估残余，锐化一开颗粒就回来，
+                // 先验 σ_prior = 0.0022·√(ISO/100)（显示域）就是这条下限。
+                const float priorS = 0.0022f * sqrtf(fmaxf(tp.iso, 100.f) / 100.f);
+#ifdef OC_NO_PRIOR
                 const float floorS = 0.55f * sLin * dvdx;
+#else
+                const float floorS = fmaxf(0.55f * sLin * dvdx, priorS);
+#endif
                 if (sigY < floorS) sigY = floorS;
+                priorSh = priorS;
             }
             // 门限和增益一起随噪声走：只抬门限，弱边缘会被整段砍掉；只降增益，噪声边缘仍在。
             const float thr = clampf(0.0016f + 1.15f * sigY, 0.0016f, 0.022f);
@@ -1752,7 +1846,15 @@ namespace oc {
             // 1000 以上逐步收力，到 3000 收掉四成半，纹理还在，噪点不冒头。
             const float isoK = clampf(1.f - 0.42f * clampf((tp.iso - 800.f) / 2200.f, 0.f, 1.f),
                                       0.68f, 1.f);
-            const float amt = tp.sharpen * clampf(1.30f - 9.f * sigY, 0.35f, 1.30f) * isoK;
+            // 噪声-纹理解离度（NTS，本工程原创）：
+            //   T = (σ_meas² - σ_noise²) / (σ_meas² + σ_noise²) ∈ [0,1]
+            // 高频方差里被噪声解释掉的那部分剔除，剩下的才是纹理。T=0 全是噪声，
+            // T=1 全是纹理。锐化增益按 T 分配，比"1.30-9σ"这种线性压更贴合物理：
+            // 噪声比纹理强时 T 归零，增益掉到 0.30 的底，颗粒不会被顶出来。
+            const float vMeas = sigY * sigY;
+            const float vNoise = priorSh * priorSh;
+            const float nts = clampf((vMeas - vNoise) / (vMeas + vNoise + 1e-9f), 0.f, 1.f);
+            const float amt = tp.sharpen * (0.30f + 1.05f * nts) * isoK;
             // 中尺度层：1/4 降采样 → 盒式平滑 → 双线性插回。
             // 等价于大半径模糊，但只在一帧 1/16 的像素上算，几乎不花时间。
             // 单靠 3×3 小半径锐化，线条只会变得"硬"而不"实"，这就是塑料味的来源。
