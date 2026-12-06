@@ -1140,31 +1140,30 @@ class MainActivity : Activity() {
         })
         panel.addView(cfgRow)
 
-        panel.addView(sectionTitle("取景清晰度"))
+        // 分辨率、取景清晰度、处理域本来是三个段，说的都是"这张图有多大、多清楚"，
+        // 找一个 4:3 还是 16:9 要滚三段。并成一段，从上到下的顺序就是出片链路：
+        // 尺寸 → 取景用多大流 → 存什么格式 → 要不要动态范围。
+        panel.addView(sectionTitle("画质").also { secIndex["画质"] = it })
+        val sizes = caps?.let { Capabilities.resolutionChoices(it, rawMode) } ?: emptyList()
+        val resLabels = sizes.map {
+            String.format("%.0f", it.width * it.height / 1_000_000.0) + "MP"
+        }
+        panel.addView(choiceRow(resLabels, sizeIndex) { i ->
+            sizeIndex = i
+            controller?.reconfigure(sizes[i], rawMode)
+            refreshStatus()
+            toast("分辨率：" + resLabels[i])
+        })
+
         val pvRow = row()
-        val hiChip = chip("高清") { setHiPreview(true) }
+        val hiChip = chip("取景 高清") { setHiPreview(true) }
         paintToggle(hiChip, hiPreview)
-        val loChip = chip("省电") { setHiPreview(false) }
+        val loChip = chip("取景 省电") { setHiPreview(false) }
         paintToggle(loChip, !hiPreview)
         pvRow.addView(hiChip)
         pvRow.addView(loChip)
         panel.addView(pvRow)
 
-        panel.addView(sectionTitle("录像磨皮"))
-        val vbRow = row()
-        listOf(0f to "关", 0.3f to "低", 0.6f to "中", 1f to "高").forEach { pair ->
-            val cv = chip(pair.second) {
-                videoBeauty = pair.first
-                applyLook()
-                rebuildPanel()
-                toast(if (pair.first < 0.05f) "录像磨皮已关闭" else "录像磨皮：" + pair.second)
-            }
-            paintToggle(cv, Math.abs(videoBeauty - pair.first) < 0.05f)
-            vbRow.addView(cv)
-        }
-        panel.addView(vbRow)
-
-        panel.addView(sectionTitle("处理域"))
         val domainRow = row()
         domainRow.addView(toggle("RAW16", rawMode) { on ->
             // RAW16 与 DNG 直出是两条互斥分支：一条只留传感器原始数据，
@@ -1178,6 +1177,16 @@ class MainActivity : Activity() {
             wantDng = on
             rebuildPanel()
         })
+        listOf(0f, 0.35f, 0.7f).forEach { v ->
+            domainRow.addView(toggle(
+                if (v == 0f) "动态 关" else "动态 " + Math.round(v * 100) + "%", shadow == v
+            ) {
+                shadow = v
+                applyLook()
+                if (v > 0.01f) toast("动态范围是成片算法，取景里不预演；低反差场景会自动收增益")
+                rebuildPanel()
+            })
+        }
         panel.addView(domainRow)
         if (wantDng) {
             panel.addView(TextView(this).apply {
@@ -1188,28 +1197,6 @@ class MainActivity : Activity() {
                 setLineSpacing(dp(2).toFloat(), 1f)
             })
         }
-        val toneRow = row()
-        listOf(0f, 0.35f, 0.7f).forEach { v ->
-            toneRow.addView(toggle(if (v == 0f) "动态 关" else "动态 " + Math.round(v * 100) + "%", shadow == v) {
-                shadow = v
-                applyLook()
-                if (v > 0.01f) toast("动态范围是成片算法，取景里不预演；低反差场景会自动收增益")
-                rebuildPanel()
-            })
-        }
-        panel.addView(toneRow)
-
-        panel.addView(sectionTitle("分辨率"))
-        val sizes = caps?.let { Capabilities.resolutionChoices(it, rawMode) } ?: emptyList()
-        val resLabels = sizes.map {
-            String.format("%.0f", it.width * it.height / 1_000_000.0) + "MP"
-        }
-        panel.addView(choiceRow(resLabels, sizeIndex) { i ->
-            sizeIndex = i
-            controller?.reconfigure(sizes[i], rawMode)
-            refreshStatus()
-            toast("分辨率：" + resLabels[i])
-        })
 
         panel.addView(sectionTitle("多帧堆栈"))
         val frameRow = choiceRow(listOf("1F", "3F", "5F", "夜景 8F"),

@@ -1,16 +1,15 @@
 {
-  "versionCode": 47,
-  "versionName": "1.23.0",
+  "versionCode": 48,
+  "versionName": "1.24.0",
   "date": "2026-12-06",
   "size": "3.5 MB",
-  "apk": "https://aka.doubaocdn.com/s/tWDRI18CMk",
+  "apk": "https://aka.doubaocdn.com/s/mETDWKI3wy",
   "notes": [
-    "菜单去重：一个参数只留一个入口，不再三处并存",
-    "删掉面板里重复的一份「滤镜」；「色调」只保留一段",
-    "雾天、成片锐化、白平衡、峰值/斑马从设置面板移出，统一在专业面板调",
-    "托盘五个美颜 chip 收成一个「人像」入口，点它直接跳到面板人像段",
-    "肤色/柔光/暗角/虚化改成面板内的连续滑杆",
-    "修 rebuildPanel 自递归导致的闪退（1.22.0）"
+    "分辨率 / 取景清晰度 / 处理域 三段并成一段「画质」，顺序就是出片链路",
+    "远景解析：新增 1/16 尺度局部反差层，硬边白线过冲 27→10 级",
+    "远景细节强度 1.52×→1.70×，近景噪声不放大",
+    "菜单去重：一个参数一个入口（1.23.0 起）",
+    "修 rebuildPanel 自递归闪退（1.22.0 起）"
   ],
-  "source": "https://aka.doubaocdn.com/s/j7qOdVDYHg"
+  "source": "https://aka.doubaocdn.com/s/GDQEpqVegR"
 }

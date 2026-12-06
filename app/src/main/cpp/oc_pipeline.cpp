@@ -1328,7 +1328,8 @@ namespace oc {
             // 等价于大半径模糊，但只在一帧 1/16 的像素上算，几乎不花时间。
             // 单靠 3×3 小半径锐化，线条只会变得"硬"而不"实"，这就是塑料味的来源。
             std::vector<float> midBlur;
-            int mbw = 0, mbh = 0;
+            std::vector<float> smallFar;
+            int mbw = 0, mbh = 0, fw = 0, fh = 0;
             if (amt > 0.05f) {
                 mbw = w / 4;
                 mbh = h / 4;
@@ -1366,6 +1367,44 @@ namespace oc {
                         }
                         small.swap(tmpS);
                     }
+                    // 远景层：1/16 降采样 + 两遍 3×3盒式，半径≈原图 96 像素。
+                    // 这一层专门伺候远处：雾、霾、长焦压缩会把远山的层次抹成一片灰，
+                    // 大尺度局部反差补回来，"看得远"才成立。小数组，不进全幅内存。
+                    fw = w / 16;
+                    fh = h / 16;
+                    if (fw >= 4 && fh >= 4) {
+                        smallFar.assign((size_t) fw * fh, 0.f);
+                        for (int yy = 0; yy < fh; ++yy) {
+                            for (int xx = 0; xx < fw; ++xx) {
+                                float sum = 0.f;
+                                for (int dy = 0; dy < 16; ++dy) {
+                                    const float *r2 = luma.data() + (size_t) (yy * 16 + dy) * w;
+                                    for (int dx = 0; dx < 16; ++dx) sum += r2[xx * 16 + dx];
+                                }
+                                smallFar[(size_t) yy * fw + xx] = sum * (1.f / 256.f);
+                            }
+                        }
+                        std::vector<float> t2(smallFar.size());
+                        for (int pass = 0; pass < 2; ++pass) {
+                            for (int yy = 0; yy < fh; ++yy) {
+                                for (int xx = 0; xx < fw; ++xx) {
+                                    float sum = 0.f; int cnt = 0;
+                                    for (int dy = -1; dy <= 1; ++dy) {
+                                        const int y2 = yy + dy;
+                                        if (y2 < 0 || y2 >= fh) continue;
+                                        for (int dx = -1; dx <= 1; ++dx) {
+                                            const int x2 = xx + dx;
+                                            if (x2 < 0 || x2 >= fw) continue;
+                                            sum += smallFar[(size_t) y2 * fw + x2]; cnt++;
+                                        }
+                                    }
+                                    t2[(size_t) yy * fw + xx] = sum / (float) cnt;
+                                }
+                            }
+                            smallFar.swap(t2);
+                        }
+                    }
+
                     midBlur.assign((size_t) w * h, 0.f);
                     for (int y = 0; y < h; ++y) {
                         const float sy2 = clampf((y + 0.5f) * 0.25f - 0.5f, 0.f, mbh - 1.001f);
@@ -1410,8 +1449,28 @@ namespace oc {
                             detail += dmid;
                         }
                     }
-                    float cap = 0.010f + 0.40f * (mx - mn);
-                    if (cap > 0.11f) cap = 0.11f;
+                    // 强边缘附近：细层钳制收紧（0.11 → 0.05），
+                    // 以前这里给到 28 级，硬边上就是一道白线。
+                    const float rng = mx - mn;
+                    const float edgeW = clampf(rng / 0.22f, 0.f, 1.f);
+                    if (!smallFar.empty()) {
+                        const float fsx = clampf((x + 0.5f) * 0.0625f - 0.5f, 0.f, fw - 1.001f);
+                        const float fsy = clampf((y + 0.5f) * 0.0625f - 0.5f, 0.f, fh - 1.001f);
+                        const float lb = bilin_f(smallFar, fw, fh, fsx, fsy);
+                        const float hf = luma[i] - lb;
+                        float af = fabsf(hf) - thr * 3.0f;
+                        if (af > 0.f) {
+                            float dfar = copysignf(af, hf) * amt * 0.55f * (1.f - 0.85f * edgeW);
+                            if (dfar > 0.030f) dfar = 0.030f;
+                            if (dfar < -0.030f) dfar = -0.030f;
+                            detail += dfar;
+                        }
+                    }
+                    // 允许的加强量：跟局部反差成正比（平坦区按比例也就小），
+                    // 再乘一个随边缘强度下降的系数——这正是"远景能提、硬边不出白线"。
+                    float cap = (0.010f + 0.55f * rng) * (1.f - 0.78f * edgeW);
+                    if (cap > 0.075f) cap = 0.075f;
+                    if (cap < 0.004f) cap = 0.004f;
                     if (detail > cap) detail = cap;
                     if (detail < -cap) detail = -cap;
                     int dr = (int) (detail * 255.f);
