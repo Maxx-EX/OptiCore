@@ -794,7 +794,28 @@ namespace oc {
         }
 
         if (!luma.empty()) {
-            const float amt = tp.sharpen;
+            // 亮度噪声：8 像素跨距的拉普拉斯中位数。跨距大一点，真细节不容易被算成噪声。
+            float sigY = 0.f;
+            {
+                std::vector<float> lap;
+                lap.reserve((size_t) (w / 8 + 1) * (size_t) (h / 8 + 1));
+                for (int y = 8; y < h - 8; y += 8) {
+                    for (int x = 8; x < w - 8; x += 8) {
+                        const size_t i = (size_t) y * w + x;
+                        const float L = 4.f * luma[i] - luma[i - 8] - luma[i + 8]
+                                        - luma[i - (size_t) 8 * w] - luma[i + (size_t) 8 * w];
+                        lap.push_back(std::fabs(L));
+                    }
+                }
+                if (!lap.empty()) {
+                    const size_t mid = lap.size() / 2;
+                    std::nth_element(lap.begin(), lap.begin() + mid, lap.end());
+                    sigY = lap[mid] * 0.40f;
+                }
+            }
+            // 门限和增益一起随噪声走：只抬门限，弱边缘会被整段砍掉；只降增益，噪声边缘仍在。
+            const float thr = clampf(0.0016f + 1.15f * sigY, 0.0016f, 0.022f);
+            const float amt = tp.sharpen * clampf(1.30f - 9.f * sigY, 0.35f, 1.30f);
             std::vector<float> tmp(luma);
             for (int y = 1; y < h - 1; ++y) {
                 for (int x = 1; x < w - 1; ++x) {
@@ -803,11 +824,13 @@ namespace oc {
                                   luma[i - 1] + luma[i] + luma[i + 1] +
                                   luma[i + w - 1] + luma[i + w] + luma[i + w + 1]) * (1.f / 9.f);
                     // 噪声门限 + 幅度钳制：3x3 高频里低于门限的部分当作传感器噪声，
-                    // 不放大；超过 0.12 的当作真边缘，也不无限加强。这样暗部不会出颗粒。
+                    // 不放大；超过 0.11 的当作真边缘，也不无限加强。
                     float hp = luma[i] - blur;
-                    float a = fabsf(hp) - 0.0032f;
+                    float a = fabsf(hp) - thr;
                     if (a < 0.f) a = 0.f;
-                    float detail = copysignf(a, hp) * amt;
+                    // 暗部收着：低亮度处噪声相对更强，拉满只会把颗粒推出来
+                    const float lw = 0.40f + 0.60f * clampf(luma[i] * 3.f, 0.f, 1.f);
+                    float detail = copysignf(a, hp) * amt * lw;
                     if (detail > 0.11f) detail = 0.11f;
                     if (detail < -0.11f) detail = -0.11f;
                     int dr = (int) (detail * 255.f);
