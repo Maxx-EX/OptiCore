@@ -65,6 +65,10 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
      * 取景框看到的就是成片会裁出来的那一块。
      */
     @Volatile var frameAspect = 0f
+
+    /** 录像面自己的裁切比例（已换算到编码帧方向）。0 = 不裁。 */
+    @Volatile var recFrameAspect = 0f
+        set(v) { field = v; queueEvent { renderer.recFrameAspect = v } }
     /** 人像：肤色暖度 −1..1 */
     @Volatile var skinWarm = 0f
     /** 人像：高光柔光 0..1 */
@@ -169,6 +173,10 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
         private var recEgl: android.opengl.EGLSurface? = null
         private var recW = 0
         private var recH = 0
+
+        // 录像面里该按什么比例裁（已经是"编码帧方向"的比例，方向换算在 Controller 做完）。
+        // 0 表示不裁。录像尺寸选得对时它就是编码帧自己的比例，剩不下黑边。
+        @Volatile var recFrameAspect = 0f
 
         fun attachRecorder(surface: Surface, w: Int, h: Int): Boolean {
             detachRecorder()
@@ -402,9 +410,21 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
                 GLES30.glReadPixels(0, 0, histW, histH, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, histBuf)
                 GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
                 histBuf.position(0)
-                com.nullsec.opticore.core.Native.histogram(histBuf, histW, histH, histBins)
+                // 直方图与测光只看画幅里那一条，画幅外的黑边不算——否则 9:16 下
+                // 一整列 0 会把直方图钉在最左边，测光也被黑边带偏。
+                val a = if (frameAspect > 0.01f) frameAspect else histW.toFloat() / histH
+                var rx = 0; var ry = 0; var rw = histW; var rh = histH
+                val fa = histW.toFloat() / histH.toFloat()
+                if (fa > a + 0.005f) {
+                    rw = (histH * a).toInt().coerceAtLeast(2)
+                    rx = (histW - rw) / 2
+                } else if (fa < a - 0.005f) {
+                    rh = (histW / a).toInt().coerceAtLeast(2)
+                    ry = (histH - rh) / 2
+                }
+                com.nullsec.opticore.core.Native.histogramRect(histBuf, histW, histH, rx, ry, rw, rh, histBins)
                 val copy = histBins.copyOf()
-                val skin = skinRatioOf(histBuf, histW, histH)
+                val skin = skinRatioOf(histBuf, histW, histH, rx, ry, rw, rh)
                 post { listener?.onHistogram(copy); listener?.onScene(skin) }
             }
         }
@@ -419,7 +439,7 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
                 if (dpy == EGL14.EGL_NO_DISPLAY || ctx == EGL14.EGL_NO_CONTEXT) return
                 val win = EGL14.eglGetCurrentSurface(EGL14.EGL_DRAW)
                 if (!EGL14.eglMakeCurrent(dpy, egl, egl, ctx)) return
-                drawScene(0, recW, recH)
+                drawScene(0, recW, recH, recFrameAspect, 0f)
                 EGLExt.eglPresentationTimeANDROID(dpy, egl, st.timestamp)
                 EGL14.eglSwapBuffers(dpy, egl)
                 EGL14.eglMakeCurrent(dpy, win, win, ctx)
@@ -427,29 +447,35 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
         }
 
         /** 肤色像素占比：YCbCr 双阈值，用来判断画面主体是人还是物。 */
-        private fun skinRatioOf(buf: ByteBuffer, w: Int, h: Int): Float {
+        private fun skinRatioOf(
+            buf: ByteBuffer, w: Int, h: Int,
+            rx: Int, ry: Int, rw: Int, rh: Int
+        ): Float {
             var hit = 0
-            var i = 0
-            val total = w * h
+            var seen = 0
             val stride = 8   // 每两个像素取一个，够判定场景，CPU 少一半
-            while (i < total * 4) {
-                val r = buf.get(i).toInt() and 0xFF
-                val g = buf.get(i + 1).toInt() and 0xFF
-                val b = buf.get(i + 2).toInt() and 0xFF
-                val y = 0.299 * r + 0.587 * g + 0.114 * b
-                val cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b
-                val cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b
-                if (y > 45 && cb > 77 && cb < 127 && cr > 133 && cr < 173) hit++
-                i += stride
+            for (y in ry until ry + rh) {
+                var i = (y * w + rx) * 4
+                for (x in 0 until rw) {
+                    val r = buf.get(i).toInt() and 0xFF
+                    val g = buf.get(i + 1).toInt() and 0xFF
+                    val b = buf.get(i + 2).toInt() and 0xFF
+                    val l = 0.299 * r + 0.587 * g + 0.114 * b
+                    val cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b
+                    val cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b
+                    if (l > 45 && cb > 77 && cb < 127 && cr > 133 && cr < 173) hit++
+                    seen++
+                    i += stride
+                    if (seen >= rw) break
+                }
             }
-            val n = total * 4 / stride
-            return if (n == 0) 0f else hit.toFloat() / n
+            return if (seen == 0) 0f else hit.toFloat() / seen
         }
 
-        private fun drawScene(target: Int, w: Int, h: Int, aspect: Float = 0f) {
+        private fun drawScene(target: Int, w: Int, h: Int, aspect: Float = 0f, clear: Float = 0.04f) {
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, target)
             GLES30.glViewport(0, 0, w, h)
-            GLES30.glClearColor(0.04f, 0.04f, 0.04f, 1f)
+            GLES30.glClearColor(clear, clear, clear, 1f)
             GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
             if (program == 0) return
 

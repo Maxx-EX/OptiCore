@@ -148,6 +148,18 @@ Java_com_nullsec_opticore_core_Native_histogram(JNIEnv *env, jobject,
     env->SetIntArrayRegion(bins, 0, 1024, tmp);
 }
 
+JNIEXPORT void JNICALL
+Java_com_nullsec_opticore_core_Native_histogramRect(JNIEnv *env, jobject,
+                                                    jobject rgba, jint w, jint h,
+                                                    jint rx, jint ry, jint rw, jint rh,
+                                                    jintArray bins) {
+    auto *p = (const uint8_t *) env->GetDirectBufferAddress(rgba);
+    if (!p || !bins) return;
+    jint tmp[1024];
+    oc::histogram_rect(p, w, h, rx, ry, rw, rh, (int32_t *) tmp);
+    env->SetIntArrayRegion(bins, 0, 1024, tmp);
+}
+
 JNIEXPORT jboolean JNICALL
 Java_com_nullsec_opticore_core_Native_writeDng(JNIEnv *env, jobject,
                                                jstring path, jfloatArray ccm, jfloatArray asn,

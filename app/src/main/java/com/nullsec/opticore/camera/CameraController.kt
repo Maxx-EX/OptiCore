@@ -865,6 +865,16 @@ class CameraController(private val ctx: Context) {
 
     fun currentRecordSize(): Size = recordSize()
 
+    /**
+     * 录像面里该按什么比例裁。方向码 90/270 时，编码帧是"横着"的，
+     * 而 UI 的画幅是拿在手里看到的，两者互为倒数——这跟 DNG 那边是同一个坑。
+     */
+    fun recordFrameAspect(): Float {
+        val a = if (stillAspect > 0.01f) stillAspect else 9f / 16f
+        val d = orientationHint()
+        return if (d == 90 || d == 270) 1f / a else a
+    }
+
     private fun recordSize(): Size {
         val sizes = runCatching {
             val ch = mgr.getCameraCharacteristics(cameraId)
@@ -872,9 +882,20 @@ class CameraController(private val ctx: Context) {
                 ?.getOutputSizes(MediaRecorder::class.java)?.toList() ?: emptyList()
         }.getOrDefault(emptyList())
         if (sizes.isEmpty()) return Size(1280, 720)
-        sizes.firstOrNull { it.width == 1920 && it.height == 1080 }?.let { return it }
-        sizes.firstOrNull { it.width == 1280 && it.height == 720 }?.let { return it }
-        return sizes.minByOrNull { kotlin.math.abs(it.width * it.height - 1920 * 1080) } ?: Size(1280, 720)
+        val want = recordFrameAspect()
+        // 先按比例挑：比例对不上的话，GL 只能裁出一条黑边，录进文件就洗不掉了。
+        // 同比例里取面积最大、且不低于 720p 的那个。
+        val ok = sizes.filter { s ->
+            s.width >= 1280 && s.height >= 720 &&
+                kotlin.math.abs(s.width.toFloat() / s.height / want - 1f) < 0.02f
+        }
+        ok.maxByOrNull { it.width.toLong() * it.height }?.let { return it }
+        // 没有完全对得上的，就挑比例最接近的；宁可 GL 裁一点，也别整幅拉伸。
+        val near = sizes.filter { it.width >= 1280 && it.height >= 720 }
+            .ifEmpty { sizes }
+        return near.minByOrNull {
+            kotlin.math.abs(kotlin.math.ln(it.width.toFloat() / it.height / want))
+        } ?: Size(1280, 720)
     }
 
     /** 配置并 prepare 录像器，返回它接收帧的输入 Surface（交给 GL）。 */

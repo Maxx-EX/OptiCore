@@ -38,6 +38,11 @@ object Native {
 
     external fun histogram(rgba: ByteBuffer, width: Int, height: Int, bins: IntArray)
 
+    external fun histogramRect(
+        rgba: java.nio.ByteBuffer, w: Int, h: Int,
+        rx: Int, ry: Int, rw: Int, rh: Int, bins: IntArray
+    )
+
     external fun setDngCrop(aspect: Float)
 
     external fun writeDng(

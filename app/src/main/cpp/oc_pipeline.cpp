@@ -1498,10 +1498,20 @@ namespace oc {
     }
 
     void histogram(const uint8_t *rgba, int w, int h, int32_t *bins) {
+        histogram_rect(rgba, w, h, 0, 0, w, h, bins);
+    }
+
+    void histogram_rect(const uint8_t *rgba, int w, int h,
+                        int rx, int ry, int rw, int rh, int32_t *bins) {
         memset(bins, 0, sizeof(int32_t) * 1024);
-        for (int y = 0; y < h; ++y) {
-            const uint8_t *p = rgba + (size_t) y * w * 4;
-            for (int x = 0; x < w; ++x) {
+        if (rx < 0) rx = 0;
+        if (ry < 0) ry = 0;
+        if (rx + rw > w) rw = w - rx;
+        if (ry + rh > h) rh = h - ry;
+        if (rw <= 0 || rh <= 0) return;
+        for (int y = ry; y < ry + rh; ++y) {
+            const uint8_t *p = rgba + ((size_t) y * w + rx) * 4;
+            for (int x = 0; x < rw; ++x) {
                 int r = p[x * 4 + 0], g = p[x * 4 + 1], b = p[x * 4 + 2];
                 int l = (r * 54 + g * 183 + b * 19) >> 8;
                 bins[r]++;

@@ -1663,6 +1663,8 @@ class MainActivity : Activity() {
             return
         }
         val rs = c.currentRecordSize()
+        // 录像跟着画幅走：尺寸按比例挑，剩一点零头就由 GL 裁掉，不拉伸也不留黑边。
+        preview.recFrameAspect = c.recordFrameAspect()
         // 4K 时同一帧要渲染预览 + 录像两个面，四邻域采样在 G57 上会吃掉太多帧时间
         video4k = rs.width >= 3000
         if (video4k) preview.denoise = 0f

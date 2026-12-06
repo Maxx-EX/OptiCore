@@ -32,6 +32,9 @@ bool process_raw(const uint16_t *raw, int w, int h, int rowStrideBytes, int cfa,
                  bool keepLinear);
 
 void histogram(const uint8_t *rgba, int w, int h, int32_t *bins);
+// 只统计一块矩形：画幅裁切后，直方图不该把画幅外的黑边算进去
+void histogram_rect(const uint8_t *rgba, int w, int h,
+                    int rx, int ry, int rw, int rh, int32_t *bins);
 
 void bake_preset(int id, int size, float *out);
 
