@@ -795,6 +795,20 @@ namespace oc {
                     nb = yl + (nb - yl) * tp.saturation;
                 }
 
+                // 高光去色：三个通道各自走曲线，剪裁点不一样，屋檐与天空交界会泛青、泛紫。
+                // 只把接近剪裁的那一段往亮度收，中间调色相不动，画面不会整体变灰。
+                {
+                    const float yh = luma709(nr, ng, nb);
+                    if (yh > 0.80f) {
+                        float t = (yh - 0.80f) * 5.f;
+                        if (t > 1.f) t = 1.f;
+                        const float k = t * t * (3.f - 2.f * t) * 0.55f;
+                        nr += (yh - nr) * k;
+                        ng += (yh - ng) * k;
+                        nb += (yh - nb) * k;
+                    }
+                }
+
                 if (tp.lut) {
                     float lr, lg, lb;
                     lut_sample(tp.lut, tp.lutSize, nr, ng, nb, lr, lg, lb);

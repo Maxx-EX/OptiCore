@@ -623,8 +623,9 @@ class CameraController(private val ctx: Context) {
                         try {
                             if (!started) { onFail("未取到帧"); return@execute }
                             val out = directBuffer(accW * accH * 4)
+                            // YUV 堆栈同样是 ISP 成品帧，颜色校正用中性值，避免二次白平衡
                             val ok = Native.stackFinish(
-                                out, gains, ccm, evScale, contrast, saturation, temp, tint,
+                                out, neutralGains, neutralCcm, evScale, contrast, saturation, temp, tint,
                                 sharpen, denoise, lastIso.toFloat(), shadow, lut, wantDng
                             )
                             if (!ok) { onFail("堆栈失败"); return@execute }
@@ -687,7 +688,7 @@ class CameraController(private val ctx: Context) {
                             if (!started) { onFail("HDR 未取到帧"); return@execute }
                             val out = directBuffer(accW * accH * 4)
                             val ok = Native.hdrFinish(
-                                out, gains, ccm, evScale, contrast, saturation, temp, tint,
+                                out, neutralGains, neutralCcm, evScale, contrast, saturation, temp, tint,
                                 sharpen, denoise, lastIso.toFloat(), shadow, lut, wantDng
                             )
                             if (!ok) { onFail("HDR 融合失败"); return@execute }
@@ -736,7 +737,7 @@ class CameraController(private val ctx: Context) {
                             Native.processYuv(
                                 f.y, f.u, f.v, f.w, f.h,
                                 f.yStride, f.uStride, f.uPixel,
-                                out, gains, ccm, evScale, contrast, saturation, temp, tint, sharpen,
+                                out, neutralGains, neutralCcm, evScale, contrast, saturation, temp, tint, sharpen,
                                 denoise, lastIso.toFloat(), shadow, lut, wantDng
                             )
                         }
@@ -844,6 +845,14 @@ class CameraController(private val ctx: Context) {
     }
 
     // ------------------------------------------------------------ 输出
+
+    /**
+     * YUV 是 ISP 的成品帧：白平衡与颜色矩阵在 HAL 里已经做过一遍。
+     * 我们再叠一次就是双重校正，出来的就是青偏、屋顶发蓝、路面色调发假。
+     * 所以 YUV 路径传中性值，RAW 路径（DNG）仍用真实 gains/CCM。
+     */
+    private val neutralGains = floatArrayOf(1f, 1f, 1f)
+    private val neutralCcm = floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f)
 
     fun currentCcm(): FloatArray = resultCcm ?: caps?.ccm ?: Capabilities.identity()
     fun currentGains(): FloatArray = resultGains ?: floatArrayOf(1f, 1f, 1f)
