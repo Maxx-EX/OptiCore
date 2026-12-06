@@ -820,6 +820,28 @@ class CameraController(private val ctx: Context) {
                             )
                         }
                         if (!ok) { onFail("管线处理失败"); return@execute }
+                        // 自恢复：去雾把画面压成黑底时，立刻退回中性基底重跑一次，
+                        // 宁可少一分"通透"，也不能交出一张只有描边的黑图。
+                        if (haze > 0.01f && looksDead(out, f.w, f.h)) {
+                            out.position(0)
+                            runCatching { f.y.position(0); f.u.position(0); f.v.position(0) }
+                            runCatching { f.raw?.position(0) }
+                            if (f.raw != null) {
+                                Native.processRaw(
+                                    f.raw, f.w, f.h, f.rawStride, caps?.cfa ?: 0,
+                                    (caps?.blackLevel ?: 64).toFloat(), (caps?.whiteLevel ?: 1023).toFloat(),
+                                    out, gains, ccm, evScale, contrast, saturation, temp, tint, sharpen,
+                                    denoise, lastIso.toFloat(), shadow, 0f, lut, wantDng
+                                )
+                            } else {
+                                Native.processYuv(
+                                    f.y, f.u, f.v, f.w, f.h,
+                                    f.yStride, f.uStride, f.uPixel,
+                                    out, neutralGains, neutralCcm, evScale, contrast, saturation, temp, tint, sharpen,
+                                    denoise, lastIso.toFloat(), shadow, 0f, lut, wantDng
+                                )
+                            }
+                        }
                         saveRgba(out, f.w, f.h, wantDng, ccm, gains, onDone, onFail)
                     } catch (t: Throwable) {
                         onFail("处理异常：${t.message}")
@@ -970,6 +992,39 @@ class CameraController(private val ctx: Context) {
         ByteBuffer.allocateDirect(size).order(ByteOrder.nativeOrder())
 
     /** 成片自检：黑帧、通道错位、全白这类废片不该写进相册。抽 1/16 像素统计。 */
+
+    /** 快速判废：抽样看是不是"整体被压成黑底、只剩零星亮边"。 */
+    private fun looksDead(out: ByteBuffer, w: Int, h: Int): Boolean {
+        val b = out.duplicate()
+        b.position(0)
+        var dark = 0
+        var n = 0
+        var sum = 0L
+        val row = ByteArray(w * 4)
+        var y = 0
+        while (y < h) {
+            b.position(y * w * 4)
+            val len = minOf(row.size, b.remaining())
+            if (len <= 0) break
+            b.get(row, 0, len)
+            var x = 0
+            while (x < w) {
+                val i = x * 4
+                if (i + 2 < len) {
+                    val l = (row[i].toInt() and 255) * 3 + (row[i + 1].toInt() and 255) * 6 +
+                            (row[i + 2].toInt() and 255)
+                    if (l / 10 < 8) dark++
+                    sum += (l / 10).toLong()
+                    n++
+                }
+                x += 16
+            }
+            y += 16
+        }
+        if (n < 64) return false
+        return dark.toDouble() / n > 0.80 && sum.toDouble() / n < 26.0
+    }
+
     private fun frameLooksBroken(buf: ByteBuffer, w: Int, h: Int): String? {
         val b = buf.duplicate()
         b.position(0)
@@ -1003,6 +1058,8 @@ class CameraController(private val ctx: Context) {
         val darkR = dark.toDouble() / n
         val brightR = bright.toDouble() / n
         if (darkR > 0.55 && brightR < 0.08) return "画面几乎全黑"
+        // 只剩边缘白线、主体全灭，是去雾/提亮参数把画面压死时的典型形态
+        if (darkR > 0.80 && mean < 26.0) return "画面绝大部分被压成黑"
         if (brightR > 0.85 && darkR < 0.03) return "画面几乎全白"
         if (mean < 6.0) return "整体曝光缺失"
         return null

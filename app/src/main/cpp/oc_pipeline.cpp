@@ -742,6 +742,37 @@ namespace oc {
             if (tp.denoise > 0.30f) refine_chroma_half(linear, w, h, tp, cg, refine, rw, rh);
         }
 
+        // ------------------------------------------------------ 中灰锚定
+        // 真机上曝光建议经常偏保守，整片压得很暗；这时再抬阴影，抬起来的只是噪点。
+        // 这里在进入完整管线前做一次极轻的全局中灰对齐：把画面均值往 0.42 靠，
+        // 指数只有 0.30，属于"微调曝光"而不是"重曝"，并设了 0.80–1.85 的硬限位，
+        // 白天高光密集的场景不会被这张网拽到过曝。
+        float exK = 1.f;
+        {
+            double acc = 0.0;
+            long cnt = 0;
+            for (int y = 0; y < h; y += 8) {
+                const uint16_t *row = linear + (size_t) y * w * 3;
+                for (int x = 0; x < w; x += 8) {
+                    const uint16_t *p = row + (size_t) x * 3;
+                    const float r = p[0] * inv * tp.gains[0];
+                    const float g = p[1] * inv * tp.gains[1];
+                    const float b = p[2] * inv * tp.gains[2];
+                    acc += (double) (0.2126f * (m[0] * r + m[1] * g + m[2] * b)
+                                   + 0.7152f * (m[3] * r + m[4] * g + m[5] * b)
+                                   + 0.0722f * (m[6] * r + m[7] * g + m[8] * b));
+                    cnt++;
+                }
+            }
+            if (cnt > 0) {
+                const float meanL = (float) (acc / (double) cnt);
+                if (meanL > 0.002f && meanL < 0.98f) {
+                    exK = clampf(powf(0.42f / meanL, 0.30f), 0.80f, 1.85f);
+                }
+            }
+        }
+        const float exA = ex * exK;
+
         std::vector<float> base;
         int bw = 0, bh = 0;
         float gainLut[256];
@@ -801,9 +832,15 @@ namespace oc {
                                 const float r = p[0] * inv * tp.gains[0];
                                 const float g = p[1] * inv * tp.gains[1];
                                 const float b = p[2] * inv * tp.gains[2];
-                                float m = r < g ? r : g;
-                                if (b < m) m = b;
-                                if (m < mn) mn = m;
+                                // 暗通道必须在"施加增益与 CCM 之后"的同一个域里算。
+                                // 早先这里只乘增益、后面却在 CCM 之后的像素上做减法，
+                                // 两个域差一截，估算出的 A 对不上，去雾直接把画面压成黑底。
+                                const float tr = m[0] * r + m[1] * g + m[2] * b;
+                                const float tg = m[3] * r + m[4] * g + m[5] * b;
+                                const float tb = m[6] * r + m[7] * g + m[8] * b;
+                                float mnv = tr < tg ? tr : tg;
+                                if (tb < mnv) mnv = tb;
+                                if (mnv < mn) mn = mnv;
                             }
                         }
                         dark[(size_t) y * vw + x] = mn;
@@ -816,12 +853,14 @@ namespace oc {
                 std::nth_element(cp.begin(), cp.begin() + (long) (nv - k), cp.end());
                 float aSum = 0.f;
                 for (size_t i = nv - k; i < nv; ++i) aSum += cp[i];
-                hazeA = clampf(aSum / (float) k, 0.45f, 0.97f);
+                // A 就是"雾最亮那一层"的实测值，不该被人为抬到 0.45：
+                // 场景本身偏暗时，抬上去的 A 会把所有像素都减成负数。
+                hazeA = clampf(aSum / (float) k, 0.08f, 0.95f);
 
                 veil.assign((size_t) vw * vh, 1.f);
                 for (size_t i = 0; i < nv; ++i) {
-                    float t = 1.f - 0.88f * tp.haze * (dark[i] / hazeA);
-                    veil[i] = clampf(t, 0.22f, 1.f);
+                    float t = 1.f - 0.72f * tp.haze * (dark[i] / hazeA);
+                    veil[i] = clampf(t, 0.30f, 1.f);
                 }
                 // 3×3 取小再取均值：先把透射率压一档（去白边），再抹平块状
                 std::vector<float> tmpv(veil);
@@ -950,7 +989,8 @@ namespace oc {
                     const float sy = (y + 0.5f) * 0.125f - 0.5f;
                     float t = bilin_f(veil, vw, vh, sx, sy);
                     if (t < 0.22f) t = 0.22f;
-                    const float a1 = hazeA * (1.f - t);
+                    float a1 = hazeA * (1.f - t);
+                    if (a1 > 0.55f) a1 = 0.55f;   // 雾层扣除上限：再厚也不许把底片抹平
                     const float invt = 1.f / t;
                     // 分区：远景雾区（局部方差小）才全力恢复，近景招牌、路面这类
                     // 高方差区域只给 35%，避免去雾把招牌推爆、把路面色块拉脏。
@@ -966,17 +1006,21 @@ namespace oc {
                     float cr2 = (nr - a1) * invt;
                     float cg2 = (ng - a1) * invt;
                     float cb2 = (nb - a1) * invt;
-                    if (cr2 < 0.f) cr2 = 0.f;
-                    if (cg2 < 0.f) cg2 = 0.f;
-                    if (cb2 < 0.f) cb2 = 0.f;
+                    // 保底：去雾只能"提对比"，不能把像素压到接近 0。
+                    // 下限 45% 原值、上限 3 倍原值，超出范围的都不认。
+                    const float loR = nr * 0.45f, loG = ng * 0.45f, loB = nb * 0.45f;
+                    const float hiR = nr * 3.f + 0.05f, hiG = ng * 3.f + 0.05f, hiB = nb * 3.f + 0.05f;
+                    cr2 = clampf(cr2, loR, hiR);
+                    cg2 = clampf(cg2, loG, hiG);
+                    cb2 = clampf(cb2, loB, hiB);
                     nr += (cr2 - nr) * wgt;
                     ng += (cg2 - ng) * wgt;
                     nb += (cb2 - nb) * wgt;
                 }
 
-                nr = tone_map(nr * ex, tp.contrast);
-                ng = tone_map(ng * ex, tp.contrast);
-                nb = tone_map(nb * ex, tp.contrast);
+                nr = tone_map(nr * exA, tp.contrast);
+                ng = tone_map(ng * exA, tp.contrast);
+                nb = tone_map(nb * exA, tp.contrast);
 
                 // 肤色保护：重预设最容易把脸推成橙红块。判断很简单——
                 // R 最大、G 居中、B 最小，且红绿差落在肤色区间里，就是一个软权重。
