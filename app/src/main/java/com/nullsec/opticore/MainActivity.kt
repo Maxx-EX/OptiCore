@@ -120,6 +120,7 @@ class MainActivity : Activity() {
     private var video4k = false
     private var hiPreview = true
     private var stillSharpen = 0.70f
+    private var haze = 0f
     private var skinWarm = 0.35f
     private var softGlow = 0.2f
     private var vig = 0.18f
@@ -798,6 +799,53 @@ class MainActivity : Activity() {
         lookRow.addView(lookChip("浅色", false))
         panel.addView(lookRow)
 
+        panel.addView(sectionTitle("滤镜"))
+        val flRow = row()
+        Presets.all.forEach { p ->
+            val cv = chip(p.label) {
+                presetId = p.id
+                customLut = null
+                applyPreset()
+                panel.removeAllViews()
+                buildPanel()
+                wrapPanelRows()
+                panel.requestLayout()
+                toast("滤镜：" + p.label)
+            }
+            paintToggle(cv, customLut == null && presetId == p.id)
+            flRow.addView(cv)
+        }
+        panel.addView(flRow)
+
+        panel.addView(sectionTitle("雾天"))
+        val hzRow = row()
+        listOf(0f to "关", 0.45f to "轻", 0.8f to "重").forEach { pair ->
+            val cv = chip(pair.second) {
+                haze = pair.first
+                applyLook()
+                panel.removeAllViews()
+                buildPanel()
+                wrapPanelRows()
+                panel.requestLayout()
+                toast(if (pair.first < 0.01f) "雾天去雾已关闭" else "雾天去雾：" + pair.second + "（成片与取景同步）")
+            }
+            paintToggle(cv, Math.abs(haze - pair.first) < 0.02f)
+            hzRow.addView(cv)
+        }
+        panel.addView(hzRow)
+
+        panel.addView(sectionTitle("相机稳定性"))
+        val cfgRow = row()
+        cfgRow.addView(chip("当前降档 " + getSharedPreferences("opticore", Context.MODE_PRIVATE)
+            .getInt("cfg_level", 0)) { toast("档位会随相机报错自动上升") })
+        cfgRow.addView(chip("复位配置") {
+            controller?.resetConfigLevel()
+            getSharedPreferences("opticore", Context.MODE_PRIVATE).edit().putInt("cfg_level", 0).apply()
+            toast("配置已复位，正在重开相机")
+            recreate()
+        })
+        panel.addView(cfgRow)
+
         panel.addView(sectionTitle("成片锐化"))
         val shRow = row()
         listOf(0.35f to "轻", 0.70f to "中", 1.05f to "强").forEach { pair ->
@@ -1172,6 +1220,7 @@ class MainActivity : Activity() {
         controller?.shadow = shadow
         // 取景也跑同一套色度抑制，取景与成片观感才一致；录像走同一着色器，自动带上
         preview.denoise = denoise
+        preview.haze = haze
         // 取景轻锐化：前置镜头偏软、预览还要放大，不补一层看着就是糊的。
         // 人像模式收一半，磨皮和锐化同时拉满会互相打架。
         preview.sharp = when {
@@ -1507,7 +1556,7 @@ class MainActivity : Activity() {
         val evScale = 2.0.pow((ev * 0.12).toDouble()).toFloat()
         c.shoot(
             n, evScale,
-            preview.contrast, preview.saturation, preview.temp, 0f,
+            preview.contrast, preview.saturation, preview.temp, 0f, haze,
             if (mode == Mode.PORTRAIT) stillSharpen * 0.6f else stillSharpen,
             customLut ?: Presets.lutFor(presetId), wantDng,
             { msg -> ui.post { toast(msg); refreshThumb() } },
@@ -1536,7 +1585,9 @@ class MainActivity : Activity() {
         }.coerceAtLeast(0)
 
         val camId = cameraIds[cameraIndex]
-        val pvSize = Capabilities.previewSize(this, camId, hiPreview)
+        val cfgLevel = getSharedPreferences("opticore", Context.MODE_PRIVATE)
+            .getInt("cfg_level", 0)
+        val pvSize = Capabilities.previewSize(this, camId, hiPreview && cfgLevel < 1)
         preview.previewSize = pvSize
 
         val ctl = CameraController(this)

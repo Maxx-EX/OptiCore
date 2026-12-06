@@ -16,7 +16,10 @@ object Presets {
         Preset(6, "浓郁", "VIVID"),
         Preset(7, "夜色", "NIGHT"),
         Preset(8, "人像", "PORTRAIT"),
-        Preset(9, "静物", "OBJECT")
+        Preset(9, "静物", "OBJECT"),
+        Preset(10, "雾光灰", "MIST"),
+        Preset(11, "冷调都市", "URBAN"),
+        Preset(12, "暖阳胶片", "SUNLIT")
     )
 
     private val cache = HashMap<Int, FloatArray>()

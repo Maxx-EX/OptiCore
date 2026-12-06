@@ -57,6 +57,7 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
     /** 人像：磨皮强度 0..1 */
     @Volatile var beauty = 0f
     @Volatile var sharp = 0f
+    @Volatile var haze = 0f
     /** 人像：肤色暖度 −1..1 */
     @Volatile var skinWarm = 0f
     /** 人像：高光柔光 0..1 */
@@ -146,6 +147,7 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
         private var uBokeh = -1
         private var uDenoise = -1
         private var uSharp = -1
+        private var uHaze = -1
         private var uTint = -1
         private var uPeaking = -1
         private var uZebra = -1
@@ -299,6 +301,7 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
             uBokeh = GLES30.glGetUniformLocation(program, "uBokeh")
             uDenoise = GLES30.glGetUniformLocation(program, "uDenoise")
             uSharp = GLES30.glGetUniformLocation(program, "uSharp")
+            uHaze = GLES30.glGetUniformLocation(program, "uHaze")
             uTint = GLES30.glGetUniformLocation(program, "uTint")
             uPeaking = GLES30.glGetUniformLocation(program, "uPeaking")
             uZebra = GLES30.glGetUniformLocation(program, "uZebra")
@@ -463,6 +466,7 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
             GLES30.glUniform1f(uBokeh, bokeh)
             GLES30.glUniform1f(uDenoise, denoise)
             GLES30.glUniform1f(uSharp, sharp)
+            GLES30.glUniform1f(uHaze, haze)
             GLES30.glUniform1f(uTint, tint)
             GLES30.glUniform2f(uTexel, 1f / size.width, 1f / size.height)
             GLES30.glUniform1f(uFlip, if (mirror) 1f else 0f)
@@ -567,6 +571,7 @@ uniform float uFalse;
 uniform float uBeauty, uSkinWarm, uSoft, uVig, uBokeh;
 uniform float uDenoise;
 uniform float uSharp;
+uniform float uHaze;
 uniform vec2 uTexel;
 uniform float uFlip;
 in vec2 vUv;
@@ -594,6 +599,22 @@ void main(){
     vec2 uv = vUv;
     if (uFlip > 0.5) uv.x = 1.0 - uv.x;
     vec3 raw = texture(uTex, uv).rgb;
+
+    // 雾天：暗通道近似。大半径取五点每通道最小，再取三通道最小——
+    // 有雾的位置三个通道一起抬高，清透的位置至少一个通道很低。
+    if (uHaze > 0.001) {
+        vec2 e = uTexel * 6.0;
+        vec3 m0 = raw;
+        vec3 m1 = texture(uTex, uv + vec2(e.x, 0.0)).rgb;
+        vec3 m2 = texture(uTex, uv - vec2(e.x, 0.0)).rgb;
+        vec3 m3 = texture(uTex, uv + vec2(0.0, e.y)).rgb;
+        vec3 m4 = texture(uTex, uv - vec2(0.0, e.y)).rgb;
+        vec3 mn = min(min(m0, m1), min(min(m2, m3), m4));
+        float dark = min(min(mn.r, mn.g), mn.b);
+        float A = 0.92;
+        float t = clamp(1.0 - 0.88 * uHaze * (dark / A), 0.25, 1.0);
+        raw = max((raw - vec3(A * (1.0 - t))) / t, 0.0);
+    }
 
     // 实时色度抑制：四邻域平均只动 Cb/Cr，亮度原样，锐度不掉。
     // 亮度差大的邻居被 gate 压掉，彩色边缘不会被抹灰。

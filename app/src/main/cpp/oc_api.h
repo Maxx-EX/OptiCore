@@ -18,6 +18,7 @@ struct OcTail {
     float denoise;     // 0..1 色度自适应抑制强度
     float iso;         // 实际 ISO，噪声先验
     float shadow;      // 0..1 阴影提亮（base-detail 局部映射）
+    float haze;        // 0..1 雾天去雾强度
     const float *lut;
     int lutSize;
 };

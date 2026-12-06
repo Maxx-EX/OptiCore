@@ -129,6 +129,15 @@ namespace oc {
             case 9: // Object — 静物/物体：饱和度与局部反差推高，色相不动
                 p = {0.015f, 0.07f, 0.015f, 0.f, 1.26f, 0.14f, 0.f, 1.0f};
                 break;
+            case 10: // Mist — 雾光灰：抬暗部、降饱和、略偏冷，雾天有层次不发死
+                p = {0.055f, 0.10f, -0.02f, 0.02f, 0.86f, -0.10f, 0.f, 1.05f};
+                break;
+            case 11: // Urban — 冷调都市：钢铁玻璃的颜色，压暖调
+                p = {0.010f, 0.05f, -0.14f, 0.04f, 1.10f, 0.10f, 0.f, 0.98f};
+                break;
+            case 12: // Sunlit — 暖阳胶片：暖而得体，阴影不脏
+                p = {0.030f, 0.08f, 0.16f, -0.01f, 1.02f, 0.06f, 0.f, 1.02f};
+                break;
             default: // Neutral
                 p = {0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 1.f};
                 break;
@@ -705,6 +714,80 @@ namespace oc {
             }
         }
 
+        // ---------------------------------------------------------- 雾天去雾
+        // 雾的本质是"一层常数光叠加"：I = J·t + A·(1−t)。t 是透射率，雾越厚越小。
+        // 用暗通道估 t：有雾的块里总有一个通道接近 A，清透的块里至少一个通道很低。
+        // 全程在 1/8 分辨率做，再双线性拉回，代价可以忽略。
+        std::vector<float> veil;
+        int vw = 0, vh = 0;
+        float hazeA = 0.90f;
+        if (tp.haze > 0.01f) {
+            vw = w / 8;
+            vh = h / 8;
+            if (vw >= 8 && vh >= 8) {
+                std::vector<float> dark((size_t) vw * vh, 1.f);
+                for (int y = 0; y < vh; ++y) {
+                    for (int x = 0; x < vw; ++x) {
+                        float mn = 1.f;
+                        for (int dy = 0; dy < 8; dy += 4) {
+                            const uint16_t *row = linear + (size_t) (y * 8 + dy) * w * 3;
+                            for (int dx = 0; dx < 8; dx += 4) {
+                                const uint16_t *p = row + (size_t) (x * 8 + dx) * 3;
+                                const float r = p[0] * inv * tp.gains[0];
+                                const float g = p[1] * inv * tp.gains[1];
+                                const float b = p[2] * inv * tp.gains[2];
+                                float m = r < g ? r : g;
+                                if (b < m) m = b;
+                                if (m < mn) mn = m;
+                            }
+                        }
+                        dark[(size_t) y * vw + x] = mn;
+                    }
+                }
+                // 大气光：暗通道里最亮的那一小撮的均值。直接用全图最亮像素会被灯光带偏。
+                std::vector<float> cp(dark);
+                const size_t nv = cp.size();
+                const size_t k = std::max<size_t>(1, nv / 500);
+                std::nth_element(cp.begin(), cp.begin() + (long) (nv - k), cp.end());
+                float aSum = 0.f;
+                for (size_t i = nv - k; i < nv; ++i) aSum += cp[i];
+                hazeA = clampf(aSum / (float) k, 0.45f, 0.97f);
+
+                veil.assign((size_t) vw * vh, 1.f);
+                for (size_t i = 0; i < nv; ++i) {
+                    float t = 1.f - 0.88f * tp.haze * (dark[i] / hazeA);
+                    veil[i] = clampf(t, 0.22f, 1.f);
+                }
+                // 3×3 取小再取均值：先把透射率压一档（去白边），再抹平块状
+                std::vector<float> tmpv(veil);
+                for (int y = 1; y < vh - 1; ++y) {
+                    for (int x = 1; x < vw - 1; ++x) {
+                        float m = 1.f;
+                        for (int dy = -1; dy <= 1; ++dy)
+                            for (int dx = -1; dx <= 1; ++dx) {
+                                const float v2 = veil[(size_t) (y + dy) * vw + x + dx];
+                                if (v2 < m) m = v2;
+                            }
+                        tmpv[(size_t) y * vw + x] = m;
+                    }
+                }
+                for (int y = 0; y < vh; ++y) {
+                    for (int x = 0; x < vw; ++x) {
+                        float sum = 0.f;
+                        int cnt = 0;
+                        for (int dy = -1; dy <= 1; ++dy)
+                            for (int dx = -1; dx <= 1; ++dx) {
+                                const int yy = y + dy, xx = x + dx;
+                                if (yy < 0 || yy >= vh || xx < 0 || xx >= vw) continue;
+                                sum += tmpv[(size_t) yy * vw + xx];
+                                cnt++;
+                            }
+                        veil[(size_t) y * vw + x] = cnt > 0 ? sum / cnt : 1.f;
+                    }
+                }
+            }
+        }
+
         // luma plane for unsharp mask
         std::vector<float> luma;
         if (tp.sharpen > 0.01f) luma.resize((size_t) w * h);
@@ -784,6 +867,22 @@ namespace oc {
                     }
                 }
 
+                // 去雾反解：J = (I − A(1−t)) / t，只减那一层"雾"，不动结构
+                if (vw > 0) {
+                    const float sx = (x + 0.5f) * 0.125f - 0.5f;
+                    const float sy = (y + 0.5f) * 0.125f - 0.5f;
+                    float t = bilin_f(veil, vw, vh, sx, sy);
+                    if (t < 0.22f) t = 0.22f;
+                    const float a1 = hazeA * (1.f - t);
+                    const float invt = 1.f / t;
+                    nr = (nr - a1) * invt;
+                    ng = (ng - a1) * invt;
+                    nb = (nb - a1) * invt;
+                    if (nr < 0.f) nr = 0.f;
+                    if (ng < 0.f) ng = 0.f;
+                    if (nb < 0.f) nb = 0.f;
+                }
+
                 nr = tone_map(nr * ex, tp.contrast);
                 ng = tone_map(ng * ex, tp.contrast);
                 nb = tone_map(nb * ex, tp.contrast);
@@ -799,7 +898,8 @@ namespace oc {
                 // 只把接近剪裁的那一段往亮度收，中间调色相不动，画面不会整体变灰。
                 {
                     const float yh = luma709(nr, ng, nb);
-                    if (yh > 0.80f) {
+                    const float mn = std::min(nr, std::min(ng, nb));
+                    if (yh > 0.80f && mn > 0.72f) {
                         float t = (yh - 0.80f) * 5.f;
                         if (t > 1.f) t = 1.f;
                         const float k = t * t * (3.f - 2.f * t) * 0.55f;

@@ -189,10 +189,18 @@ class CameraController(private val ctx: Context) {
         val c = runCatching { Capabilities.probe(ctx, cameraId) }.getOrNull()
         if (c == null) { callback?.onError("读取相机特性失败"); return }
         caps = c
+        // 降档后按档位收敛配置：宁可少给功能，也要能出画面
+        if (cfgLevel >= 3) {
+            useRaw = false
+        }
         if (useRaw && !c.hasRaw) useRaw = false
         if (stillSize.width == 0) {
             stillSize = if (useRaw) (c.rawSizes.firstOrNull() ?: c.yuvSizes.first())
             else c.yuvSizes.first()
+        }
+        if (cfgLevel >= 2) {
+            val cap = c.yuvSizes.filter { it.width.toLong() * it.height <= 8_000_000L }
+            cap.maxByOrNull { it.width.toLong() * it.height }?.let { stillSize = it }
         }
         callback?.onCapabilities(c)
         try {
@@ -207,15 +215,29 @@ class CameraController(private val ctx: Context) {
                 }
 
                 override fun onError(d: CameraDevice, error: Int) {
+                    // 顺序不能反：先停会话、再放 reader，最后才关设备。
+                    // 早先没放 reader 就重开，缓冲还挂在旧设备上，第二次必然再报 3。
                     runCatching { session?.close() }
                     session = null
+                    runCatching { reader?.close() }
+                    reader = null
                     runCatching { d.close() }
                     device = null
                     sessionBuilding = false
-                    callback?.onError("相机异常（$error），正在恢复")
+                    errorStreak++
+                    if (errorStreak >= 2 && cfgLevel < 3) {
+                        cfgLevel++
+                        prefs.edit().putInt("cfg_level", cfgLevel).apply()
+                        callback?.onError("相机连续异常，已降档到第 $cfgLevel 级，正在重开")
+                    } else {
+                        callback?.onError("相机异常（$error），正在恢复")
+                    }
+                    // 退避：800 → 1600 → 3200 → 6400，上限 6 秒。
+                    // 固定 800ms 重开太快，HAL 还没把传感器放掉，等于自己跟自己抢。
+                    val delay = minOf(800L shl minOf(errorStreak, 3), 6000L)
                     handler?.postDelayed({
                         if (device == null && canOpen) previewSurface?.let { open(it) }
-                    }, 800)
+                    }, delay)
                 }
             }, handler)
         } catch (t: Throwable) {
@@ -224,6 +246,26 @@ class CameraController(private val ctx: Context) {
     }
 
     private var sessionBuilding = false
+
+    // ---------------------------------------------------------- 错误 3 的处置
+    // ERROR_CAMERA_DEVICE 基本都来自"这组 surface / 尺寸组合这台机器吃不下"，
+    // 偶发一次能靠重开恢复；连着来就是配置问题，重开多少次都一样。
+    // 所以先把次数记下来，第二次起降一档配置并落盘，下次开 App 直接用能跑的那档。
+    private val prefs by lazy { ctx.getSharedPreferences("opticore", android.content.Context.MODE_PRIVATE) }
+    @Volatile var cfgLevel: Int = 0
+    private var errorStreak = 0
+    private var lastResultAt = 0L
+
+    init {
+        cfgLevel = prefs.getInt("cfg_level", 0)
+    }
+
+    /** 配置降级档：0 正常 / 1 预览降到 720p 级 / 2 再压静态尺寸 / 3 完全不用 RAW。 */
+    fun resetConfigLevel() {
+        cfgLevel = 0
+        errorStreak = 0
+        prefs.edit().putInt("cfg_level", 0).apply()
+    }
 
     /** 前台才允许开/重开相机：后台 openCamera 会直接 CAMERA_DISABLED。 */
     @Volatile var canOpen = true
@@ -440,6 +482,10 @@ class CameraController(private val ctx: Context) {
                 result.get(CaptureResult.SENSOR_SENSITIVITY)?.let { lastIso = it }
                 result.get(CaptureResult.SENSOR_SENSITIVITY)?.let { lastIso = it }
                 result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { lastExposure = it }
+                // 4 秒内没有结果说明是新会话：旧计数作废；连续有结果就清零
+                val now = System.currentTimeMillis()
+                if (now - lastResultAt > 4000L) errorStreak = 0
+                lastResultAt = now
                 result.get(CaptureResult.STATISTICS_FACES)?.let { faceCount = it.size }
             }
         }
@@ -500,9 +546,9 @@ class CameraController(private val ctx: Context) {
             var row = 0
             while (row < h) {
                 val off = row * rowStride
-                if (off >= src.limit()) break
+                if (off >= src.capacity()) break
                 src.position(off)
-                val n = minOf(rowStride, src.limit() - off)
+                val n = minOf(rowStride, src.capacity() - off)
                 val tmp = ByteArray(n)
                 src.get(tmp, 0, n)
                 dst.put(tmp, 0, n)
@@ -527,32 +573,54 @@ class CameraController(private val ctx: Context) {
         }
     }.getOrNull()
 
+    /**
+     * 按行拷进自有缓冲。用 capacity 而不是 limit 判断边界：
+     * 部分 HAL 的 plane buffer limit 会比 rowStride×h 小一截，按 limit 截断就会
+     * 只拷到前几行，剩下的直接是 0——成片看起来就是"一张黑图加几块亮斑"。
+     * 真的读不满时，用最后一行可用的数据补齐，宁可轻微失真也不出一张黑片。
+     */
     private fun pack(src: ByteBuffer, rowStride: Int, pixelStride: Int, w: Int, h: Int, dst: ByteBuffer) {
         val base = src.position()
+        val cap = src.capacity()
         if (pixelStride == 1) {
+            var lastRow: ByteArray? = null
             var row = 0
             while (row < h) {
                 val off = base + row * rowStride
-                if (off + w > src.limit()) break
+                if (off + w > cap) break
                 src.position(off)
                 val tmp = ByteArray(w)
                 src.get(tmp, 0, w)
                 dst.put(tmp, 0, w)
+                lastRow = tmp
+                row++
+            }
+            // 剩下的行用最后一行补齐，避免整片黑
+            val fill = lastRow ?: ByteArray(w)
+            while (row < h) {
+                dst.put(fill, 0, w)
                 row++
             }
         } else {
-            val rowCap = minOf(rowStride, (src.limit() - base).coerceAtLeast(w * pixelStride))
+            val rowCap = minOf(rowStride, (cap - base).coerceAtLeast(w * pixelStride))
             val rowBuf = ByteArray(rowCap)
             val out = ByteArray(w)
+            var last: ByteArray? = null
             var row = 0
             while (row < h) {
                 val off = base + row * rowStride
-                if (off >= src.limit()) break
+                if (off >= cap) break
                 src.position(off)
-                val n = minOf(rowBuf.size, src.limit() - off)
+                val n = minOf(rowBuf.size, cap - off)
                 src.get(rowBuf, 0, n)
                 for (x in 0 until w) out[x] = rowBuf[x * pixelStride]
                 dst.put(out, 0, w)
+                last = out.copyOf()
+                row++
+            }
+            val fill = last ?: ByteArray(w)
+            while (row < h) {
+                dst.put(fill, 0, w)
                 row++
             }
         }
@@ -563,7 +631,7 @@ class CameraController(private val ctx: Context) {
      */
     fun shoot(
         frames: Int, evScale: Float, contrast: Float, saturation: Float, temp: Float,
-        tint: Float, sharpen: Float, lut: FloatArray?, wantDng: Boolean,
+        tint: Float, sharpen: Float, haze: Float, lut: FloatArray?, wantDng: Boolean,
         onDone: (String) -> Unit, onFail: (String) -> Unit
     ) {
         if (recording) { onFail("录像中不能拍照"); return }
@@ -578,7 +646,7 @@ class CameraController(private val ctx: Context) {
         val n = frames.coerceAtMost(cap)
 
         if (n <= 1 || useRaw) {
-            captureOne(r, s, ccm, gains, evScale, contrast, saturation, temp, tint, sharpen, lut, wantDng, onDone, onFail)
+            captureOne(r, s, ccm, gains, evScale, contrast, saturation, temp, tint, sharpen, haze, lut, wantDng, onDone, onFail)
             return
         }
 
@@ -588,7 +656,7 @@ class CameraController(private val ctx: Context) {
         if (hdr && !manual && !useRaw) {
             val biases = FloatArray(n) { i -> floatArrayOf(-1.5f, 0f, 1.5f)[i % 3] }
             captureBracket(r, s, biases, ccm, gains, evScale, contrast, saturation, temp, tint,
-                sharpen, lut, wantDng, onDone, onFail)
+                sharpen, haze, lut, wantDng, onDone, onFail)
             return
         }
 
@@ -626,7 +694,7 @@ class CameraController(private val ctx: Context) {
                             // YUV 堆栈同样是 ISP 成品帧，颜色校正用中性值，避免二次白平衡
                             val ok = Native.stackFinish(
                                 out, neutralGains, neutralCcm, evScale, contrast, saturation, temp, tint,
-                                sharpen, denoise, lastIso.toFloat(), shadow, lut, wantDng
+                                sharpen, denoise, lastIso.toFloat(), shadow, haze, lut, wantDng
                             )
                             if (!ok) { onFail("堆栈失败"); return@execute }
                             saveRgba(out, accW, accH, wantDng, ccm, gains, onDone, onFail)
@@ -648,7 +716,7 @@ class CameraController(private val ctx: Context) {
     private fun captureBracket(
         r: ImageReader, s: CameraCaptureSession, biases: FloatArray,
         ccm: FloatArray, gains: FloatArray, evScale: Float, contrast: Float, saturation: Float,
-        temp: Float, tint: Float, sharpen: Float, lut: FloatArray?, wantDng: Boolean,
+        temp: Float, tint: Float, sharpen: Float, haze: Float, lut: FloatArray?, wantDng: Boolean,
         onDone: (String) -> Unit, onFail: (String) -> Unit
     ) {
         var accW = 0
@@ -689,7 +757,7 @@ class CameraController(private val ctx: Context) {
                             val out = directBuffer(accW * accH * 4)
                             val ok = Native.hdrFinish(
                                 out, neutralGains, neutralCcm, evScale, contrast, saturation, temp, tint,
-                                sharpen, denoise, lastIso.toFloat(), shadow, lut, wantDng
+                                sharpen, denoise, lastIso.toFloat(), shadow, haze, lut, wantDng
                             )
                             if (!ok) { onFail("HDR 融合失败"); return@execute }
                             saveRgba(out, accW, accH, wantDng, ccm, gains, onDone, onFail)
@@ -710,7 +778,7 @@ class CameraController(private val ctx: Context) {
     private fun captureOne(
         r: ImageReader, s: CameraCaptureSession,
         ccm: FloatArray, gains: FloatArray, evScale: Float, contrast: Float, saturation: Float,
-        temp: Float, tint: Float, sharpen: Float, lut: FloatArray?, wantDng: Boolean,
+        temp: Float, tint: Float, sharpen: Float, haze: Float, lut: FloatArray?, wantDng: Boolean,
         onDone: (String) -> Unit, onFail: (String) -> Unit
     ) {
         val req = safeBuild(CameraDevice.TEMPLATE_STILL_CAPTURE, true)
@@ -731,14 +799,14 @@ class CameraController(private val ctx: Context) {
                                 f.raw, f.w, f.h, f.rawStride, caps?.cfa ?: 0,
                                 (caps?.blackLevel ?: 64).toFloat(), (caps?.whiteLevel ?: 1023).toFloat(),
                                 out, gains, ccm, evScale, contrast, saturation, temp, tint, sharpen,
-                                denoise, lastIso.toFloat(), shadow, lut, wantDng
+                                denoise, lastIso.toFloat(), shadow, haze, lut, wantDng
                             )
                         } else {
                             Native.processYuv(
                                 f.y, f.u, f.v, f.w, f.h,
                                 f.yStride, f.uStride, f.uPixel,
                                 out, neutralGains, neutralCcm, evScale, contrast, saturation, temp, tint, sharpen,
-                                denoise, lastIso.toFloat(), shadow, lut, wantDng
+                                denoise, lastIso.toFloat(), shadow, haze, lut, wantDng
                             )
                         }
                         if (!ok) { onFail("管线处理失败"); return@execute }
@@ -891,6 +959,45 @@ class CameraController(private val ctx: Context) {
     fun directBuffer(size: Int): ByteBuffer =
         ByteBuffer.allocateDirect(size).order(ByteOrder.nativeOrder())
 
+    /** 成片自检：黑帧、通道错位、全白这类废片不该写进相册。抽 1/16 像素统计。 */
+    private fun frameLooksBroken(buf: ByteBuffer, w: Int, h: Int): String? {
+        val b = buf.duplicate()
+        b.position(0)
+        var dark = 0
+        var bright = 0
+        var n = 0
+        var sum = 0L
+        val row = ByteArray(w * 4)
+        var y = 0
+        while (y < h) {
+            b.position(y * w * 4)
+            val len = minOf(row.size, b.remaining())
+            b.get(row, 0, len)
+            var x = 0
+            while (x < w) {
+                val i = x * 4
+                if (i + 2 < len) {
+                    val l = (row[i].toInt() and 255) * 3 + (row[i + 1].toInt() and 255) * 6 +
+                            (row[i + 2].toInt() and 255)
+                    val l8 = l / 10
+                    if (l8 < 8) dark++ else if (l8 > 247) bright++
+                    sum += l8.toLong()
+                    n++
+                }
+                x += 16
+            }
+            y += 16
+        }
+        if (n < 64) return null
+        val mean = sum.toDouble() / n
+        val darkR = dark.toDouble() / n
+        val brightR = bright.toDouble() / n
+        if (darkR > 0.55 && brightR < 0.08) return "画面几乎全黑"
+        if (brightR > 0.85 && darkR < 0.03) return "画面几乎全白"
+        if (mean < 6.0) return "整体曝光缺失"
+        return null
+    }
+
     private fun saveRgba(
         out: ByteBuffer, w: Int, h: Int, wantDng: Boolean,
         ccm: FloatArray, gains: FloatArray,
@@ -899,6 +1006,10 @@ class CameraController(private val ctx: Context) {
         // 顺序有讲究：先降噪再虚化，否则噪点会被圆盘采样摊成一片彩色雾。
         // 两者都只作用于 8 位 RGBA 预览成片，DNG 走的是另一条线性缓存，不受影响。
         if (bokeh > 0.001f) runCatching { Native.bokeh(out, w, h, bokeh) }
+        runCatching { frameLooksBroken(out, w, h) }.getOrNull()?.let {
+            onFail("成片异常（$it），已丢弃，请重拍")
+            return
+        }
         out.position(0)
         var bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         bmp.copyPixelsFromBuffer(out)
