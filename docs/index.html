@@ -421,11 +421,11 @@ footer{border-top:1px solid var(--line);padding:44px 0 60px}
     <p class="sub reveal">debug 签名，可直接侧载。首次启动需要相机与麦克风权限，拒绝麦克风只影响录像声音。</p>
 
     <div class="dlbox reveal">
-      <h3>OptiCore 1.10.0</h3>
+      <h3>OptiCore 1.11.0</h3>
       <div class="meta">APK · 3.3 MB · arm64-v8a + armeabi-v7a · 2026-12-06</div>
       <div class="dlrow">
-        <a class="btn btn-p" href="https://aka.doubaocdn.com/s/ynbuh8aTLF">下载 APK</a>
-        <a class="btn btn-g" href="https://aka.doubaocdn.com/s/2rndxXoRxQ">源码包</a>
+        <a class="btn btn-p" href="https://aka.doubaocdn.com/s/KLPNLNzJ7b">下载 APK</a>
+        <a class="btn btn-g" href="https://aka.doubaocdn.com/s/EV3bMj38BG">源码包</a>
         <a class="btn btn-g" href="https://github.com/Maxx-EX/OptiCore" target="_blank" rel="noopener">GitHub</a>
       </div>
       <p class="note">
@@ -441,6 +441,16 @@ footer{border-top:1px solid var(--line);padding:44px 0 60px}
     <div class="slabel reveal">05 — CHANGELOG</div>
     <h2 class="reveal">更新日志</h2>
     <div class="timeline reveal">
+      <div class="ver">
+        <div class="vh"><span class="v">1.11.0</span><span class="d">2026-12-06</span></div>
+        <ul>
+          <li>色彩衰减：饱和或 LUT 把通道推到剪裁点时按余量去饱和，保留亮度与层次</li>
+          <li>高光改保色相整体压缩，不再逐通道硬切出色相断层</li>
+          <li>自动暗部恢复（低频基底增益），铁皮屋顶、树影的纹理提得回来</li>
+          <li>去雾分区：按局部方差区分远景雾区与近景高反差物体，招牌不过曝</li>
+          <li>锐化改双尺度：细层保边 + 中尺度补结构，减少硬边塑料味</li>
+        </ul>
+      </div>
       <div class="ver">
         <div class="vh"><span class="v">1.10.0</span><span class="d">2026-12-06</span></div>
         <ul>

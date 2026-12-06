@@ -757,6 +757,16 @@ namespace oc {
             if (shadowEff < 0.01f) shadowEff = 0.f;
         }
 
+        // 暗部恢复不再依赖"动态"档位：默认就带一层很轻的局部提亮。
+        // 高 ISO 往下收，否则提起来的是噪点不是纹理。
+        float autoLift = 0.f;
+        if (shadowEff <= 0.01f) {
+            autoLift = 0.18f
+                     * clampf(1.f - tp.iso / 2000.f, 0.f, 1.f)
+                     * (0.55f + 0.45f * clampf(tp.denoise, 0.f, 1.f));
+            if (autoLift > 0.01f) build_base_luma(linear, w, h, tp, base, bw, bh);
+        }
+
         if (shadowEff > 0.01f) {
             build_base_luma(linear, w, h, tp, base, bw, bh);
             // p 越大阴影抬得越狠；用 256 级查表替代逐像素 pow
@@ -864,6 +874,18 @@ namespace oc {
                 float ng = m[3] * r + m[4] * g + m[5] * b;
                 float nb = m[6] * r + m[7] * g + m[8] * b;
 
+                // 自动暗部恢复：同样只用低频基底算增益，所以不出光晕；
+                // 基底越暗提得越多，中间调以上完全不动。
+                if (autoLift > 0.f && bw > 0) {
+                    const float sx = (x + 0.5f) * 0.25f - 0.5f;
+                    const float sy = (y + 0.5f) * 0.25f - 0.5f;
+                    float b0 = clampf(bilin_f(base, bw, bh, sx, sy), 0.f, 1.f);
+                    float t = clampf((0.28f - b0) / 0.26f, 0.f, 1.f);
+                    const float w2 = t * t * (3.f - 2.f * t);
+                    const float ag = 1.f + autoLift * w2;
+                    nr *= ag; ng *= ag; nb *= ag;
+                }
+
                 // 阴影提亮：增益只来自低频基底，边缘两侧增益一致，不出光晕
                 if (bw > 0) {
                     const float sx = (x + 0.5f) * 0.25f - 0.5f;
@@ -930,12 +952,26 @@ namespace oc {
                     if (t < 0.22f) t = 0.22f;
                     const float a1 = hazeA * (1.f - t);
                     const float invt = 1.f / t;
-                    nr = (nr - a1) * invt;
-                    ng = (ng - a1) * invt;
-                    nb = (nb - a1) * invt;
-                    if (nr < 0.f) nr = 0.f;
-                    if (ng < 0.f) ng = 0.f;
-                    if (nb < 0.f) nb = 0.f;
+                    // 分区：远景雾区（局部方差小）才全力恢复，近景招牌、路面这类
+                    // 高方差区域只给 35%，避免去雾把招牌推爆、把路面色块拉脏。
+                    float wgt = 1.f;
+                    if (cg.w > 0) {
+                        const float qx = (x + 0.5f) * 0.25f - 0.5f;
+                        const float qy = (y + 0.5f) * 0.25f - 0.5f;
+                        const int vx2 = (int) clampf(qx + 0.5f, 0.f, cg.w - 1.f);
+                        const int vy2 = (int) clampf(qy + 0.5f, 0.f, cg.h - 1.f);
+                        const float vn2 = clampf(cg.var[(size_t) vy2 * cg.w + vx2] * 3000.f, 0.f, 1.f);
+                        wgt = 0.35f + 0.65f * (1.f - vn2);
+                    }
+                    float cr2 = (nr - a1) * invt;
+                    float cg2 = (ng - a1) * invt;
+                    float cb2 = (nb - a1) * invt;
+                    if (cr2 < 0.f) cr2 = 0.f;
+                    if (cg2 < 0.f) cg2 = 0.f;
+                    if (cb2 < 0.f) cb2 = 0.f;
+                    nr += (cr2 - nr) * wgt;
+                    ng += (cg2 - ng) * wgt;
+                    nb += (cb2 - nb) * wgt;
                 }
 
                 nr = tone_map(nr * ex, tp.contrast);
@@ -968,6 +1004,37 @@ namespace oc {
                     float lr, lg, lb;
                     lut_sample(tp.lut, tp.lutSize, nr, ng, nb, lr, lg, lb);
                     nr = lr; ng = lg; nb = lb;
+                }
+
+                // 色彩衰减：饱和度或 LUT 把某个通道推到接近剪裁点时，硬切会让
+                // 色相突变（红块变橙）并丢掉层次。余量越少越把颜色往亮度收，
+                // 亮度本身不动，所以砖缝、瓦楞这些细节还在。
+                {
+                    const float mx = std::max(nr, std::max(ng, nb));
+                    const float mn = std::min(nr, std::min(ng, nb));
+                    if (mx > 0.86f || mn < 0.02f) {
+                        const float ym = luma709(nr, ng, nb);
+                        float keep = 1.f;
+                        if (mx > 0.86f) {
+                            float k = (mx - 0.86f) / 0.14f;
+                            if (k > 1.f) k = 1.f;
+                            keep *= 1.f - 0.85f * k;
+                        }
+                        if (mn < 0.02f && mx > 0.25f) {
+                            float k = (0.02f - mn) / 0.02f;
+                            if (k > 1.f) k = 1.f;
+                            keep *= 1.f - 0.45f * k;
+                        }
+                        nr = ym + (nr - ym) * keep;
+                        ng = ym + (ng - ym) * keep;
+                        nb = ym + (nb - ym) * keep;
+                    }
+                    // 仍然越界的部分按色相整体缩回去，而不是逐通道硬切
+                    const float m2 = std::max(nr, std::max(ng, nb));
+                    if (m2 > 1.f) {
+                        const float s2 = 1.f / m2;
+                        nr *= s2; ng *= s2; nb *= s2;
+                    }
                 }
 
                 nr = clampf(nr, 0.f, 1.f);
@@ -1034,6 +1101,59 @@ namespace oc {
             // 门限和增益一起随噪声走：只抬门限，弱边缘会被整段砍掉；只降增益，噪声边缘仍在。
             const float thr = clampf(0.0016f + 1.15f * sigY, 0.0016f, 0.022f);
             const float amt = tp.sharpen * clampf(1.30f - 9.f * sigY, 0.35f, 1.30f);
+            // 中尺度层：1/4 降采样 → 盒式平滑 → 双线性插回。
+            // 等价于大半径模糊，但只在一帧 1/16 的像素上算，几乎不花时间。
+            // 单靠 3×3 小半径锐化，线条只会变得"硬"而不"实"，这就是塑料味的来源。
+            std::vector<float> midBlur;
+            int mbw = 0, mbh = 0;
+            if (amt > 0.05f) {
+                mbw = w / 4;
+                mbh = h / 4;
+                if (mbw >= 4 && mbh >= 4) {
+                    std::vector<float> small((size_t) mbw * mbh, 0.f);
+                    for (int y = 0; y < mbh; ++y) {
+                        for (int x = 0; x < mbw; ++x) {
+                            float sum = 0.f;
+                            for (int dy = 0; dy < 4; ++dy) {
+                                const float *r2 = luma.data() + (size_t) (y * 4 + dy) * w;
+                                for (int dx = 0; dx < 4; ++dx) sum += r2[x * 4 + dx];
+                            }
+                            small[(size_t) y * mbw + x] = sum * (1.f / 16.f);
+                        }
+                    }
+                    // 两遍 3×3 盒式，半径≈1/4 图上的 3 像素＝原图 12 像素
+                    std::vector<float> tmpS(small.size());
+                    for (int pass = 0; pass < 2; ++pass) {
+                        for (int y = 0; y < mbh; ++y) {
+                            for (int x = 0; x < mbw; ++x) {
+                                float sum = 0.f;
+                                int cnt = 0;
+                                for (int dy = -1; dy <= 1; ++dy) {
+                                    const int yy = y + dy;
+                                    if (yy < 0 || yy >= mbh) continue;
+                                    for (int dx = -1; dx <= 1; ++dx) {
+                                        const int xx = x + dx;
+                                        if (xx < 0 || xx >= mbw) continue;
+                                        sum += small[(size_t) yy * mbw + xx];
+                                        cnt++;
+                                    }
+                                }
+                                tmpS[(size_t) y * mbw + x] = sum / (float) cnt;
+                            }
+                        }
+                        small.swap(tmpS);
+                    }
+                    midBlur.assign((size_t) w * h, 0.f);
+                    for (int y = 0; y < h; ++y) {
+                        const float sy2 = clampf((y + 0.5f) * 0.25f - 0.5f, 0.f, mbh - 1.001f);
+                        for (int x = 0; x < w; ++x) {
+                            const float sx2 = clampf((x + 0.5f) * 0.25f - 0.5f, 0.f, mbw - 1.001f);
+                            midBlur[(size_t) y * w + x] = bilin_f(small, mbw, mbh, sx2, sy2);
+                        }
+                    }
+                }
+            }
+
             std::vector<float> tmp(luma);
             for (int y = 1; y < h - 1; ++y) {
                 for (int x = 1; x < w - 1; ++x) {
@@ -1056,6 +1176,17 @@ namespace oc {
                     const float l2 = luma[i - w], l3 = luma[i + w];
                     const float mx = std::max(std::max(l0, l1), std::max(l2, l3));
                     const float mn = std::min(std::min(l0, l1), std::min(l2, l3));
+                    // 中尺度：只补偿"该实但被雾/降噪摊平"的层次，强度只有细层的三成
+                    if (!midBlur.empty()) {
+                        const float hm = luma[i] - midBlur[i];
+                        float am = fabsf(hm) - thr * 2.2f;
+                        if (am > 0.f) {
+                            float dmid = copysignf(am, hm) * amt * 0.32f * lw;
+                            if (dmid > 0.05f) dmid = 0.05f;
+                            if (dmid < -0.05f) dmid = -0.05f;
+                            detail += dmid;
+                        }
+                    }
                     float cap = 0.010f + 0.40f * (mx - mn);
                     if (cap > 0.11f) cap = 0.11f;
                     if (detail > cap) detail = cap;
