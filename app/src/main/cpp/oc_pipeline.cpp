@@ -984,6 +984,33 @@ namespace oc {
             }
         }
 
+        // ---------------------------------------------------------- 紫边抑制
+        // 高反差边缘（窗框对着亮天空、路灯对着夜）常有一圈紫/品红晕：
+        // 镜头色差让 R、B 的成像尺寸和 G 略有不同，去马赛克又把边缘判错。
+        // 判据：G 通道在 2 像素尺度上有强梯度，同时 (R+B)/2 明显高于 G。
+        for (int y = 2; y < h - 2; ++y) {
+            uint8_t *row = rgba + (size_t) y * w * 4;
+            const uint8_t *up = rgba + (size_t) (y - 2) * w * 4;
+            const uint8_t *dn = rgba + (size_t) (y + 2) * w * 4;
+            for (int x = 2; x < w - 2; ++x) {
+                uint8_t *p = row + (size_t) x * 4;
+                const int G = p[1];
+                const int gU = up[(size_t) x * 4 + 1];
+                const int gD = dn[(size_t) x * 4 + 1];
+                const int gL = row[(size_t) (x - 1) * 4 + 1];
+                const int gR = row[(size_t) (x + 1) * 4 + 1];
+                const int edge = abs(gD - gU) + abs(gR - gL);
+                const int mag = ((int) p[0] + (int) p[2]) / 2 - G;
+                if (edge < 16 || mag < 5) continue;
+                // 紫边只在细边缘上出现，mag 相对 edge 不能太大，否则是本来就有颜色的物体
+                const float k = clampf((float) (mag - 4) / 26.f, 0.f, 1.f)
+                              * clampf((float) edge / 60.f, 0.f, 1.f);
+                const float pull = 0.65f * k;
+                p[0] = (uint8_t) ((int) p[0] - (int) ((p[0] - G) * pull));
+                p[2] = (uint8_t) ((int) p[2] - (int) ((p[2] - G) * pull));
+            }
+        }
+
         if (!luma.empty()) {
             // 亮度噪声：8 像素跨距的拉普拉斯中位数。跨距大一点，真细节不容易被算成噪声。
             float sigY = 0.f;
@@ -1022,8 +1049,17 @@ namespace oc {
                     // 暗部收着：低亮度处噪声相对更强，拉满只会把颗粒推出来
                     const float lw = 0.40f + 0.60f * clampf(luma[i] * 3.f, 0.f, 1.f);
                     float detail = copysignf(a, hp) * amt * lw;
-                    if (detail > 0.11f) detail = 0.11f;
-                    if (detail < -0.11f) detail = -0.11f;
+                    // 过冲抑制：允许的加强量跟着局部反差走。
+                    // 平坦区（range 很小）几乎没有加强空间，就不会在亮暗交界处
+                    // 拉出一圈白边/黑边；真边缘 range 大，仍然给足锐度。
+                    const float l0 = luma[i - 1], l1 = luma[i + 1];
+                    const float l2 = luma[i - w], l3 = luma[i + w];
+                    const float mx = std::max(std::max(l0, l1), std::max(l2, l3));
+                    const float mn = std::min(std::min(l0, l1), std::min(l2, l3));
+                    float cap = 0.010f + 0.40f * (mx - mn);
+                    if (cap > 0.11f) cap = 0.11f;
+                    if (detail > cap) detail = cap;
+                    if (detail < -cap) detail = -cap;
                     int dr = (int) (detail * 255.f);
                     tmp[i] = luma[i];
                     uint8_t *p = rgba + ((size_t) y * w + x) * 4;
