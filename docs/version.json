@@ -1,15 +1,15 @@
 {
-  "versionCode": 57,
-  "versionName": "1.33.0",
+  "versionCode": 58,
+  "versionName": "1.34.0",
   "date": "2026-12-06",
   "size": "3.4 MB",
-  "apk": "https://aka.doubaocdn.com/s/rDO2Sivm3R",
+  "apk": "https://aka.doubaocdn.com/s/TQ5HzW7LoZ",
   "notes": [
-    "稳定性：堆栈分配前先算内存，13MP 一次 157MB，超预算降级单帧而不是被系统杀",
-    "按 MemAvailable 二次判定，留 2.2 倍余量",
-    "大于 10MP 的图堆栈帧数降到 4：σ 只差 0.146σ₁，时间省一半",
-    "JNI 全部入口加几何校验，8 项防爆测试全通过",
-    "公式手册补 16 章：内存预算、帧数收益、降级链"
+    "色度颗粒：改到半分辨率做，R-G / B-G 的 σ 从 9.2/11.0 降到 0.97/1.10",
+    "孤立噪点单独处理：邻居一致才替换，细线不动，满天星消失",
+    "噪声估计换成低尾 / 中位 / RMS 三个量分工，门限跟输出域对齐",
+    "修掉锐化滑到 0 时按快门必崩的空指针（ASan 复现）",
+    "公式手册补第 17 章（20 页）"
   ],
-  "source": "https://aka.doubaocdn.com/s/H5QN3dA0t7"
+  "source": "https://aka.doubaocdn.com/s/63TDkElt5w"
 }

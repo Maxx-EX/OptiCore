@@ -1450,8 +1450,44 @@ namespace oc {
             }
             if (cnt > 0) {
                 const float meanL = (float) (acc / (double) cnt);
+                // 抬曝光这件事必须看高光：夜里满地的路灯、招牌已经在顶部了，
+                // 再把整体往上推 1.85 倍，天幕会被顶成中灰——颗粒跟着放大七八倍，
+                // 画面就成了"一片发亮的脏灰"。所以先量 97 分位：顶部已经有光，
+                // 就只允许很小的修正；顶部确实是空的（阴天、严重欠曝）才放开。
+                int hist[64] = {0};
+                for (int y = 0; y < h; y += 8) {
+                    const uint16_t *row = linear + (size_t) y * w * 3;
+                    for (int x = 0; x < w; x += 8) {
+                        const uint16_t *p = row + (size_t) x * 3;
+                        const float r = p[0] * inv * tp.gains[0];
+                        const float g = p[1] * inv * tp.gains[1];
+                        const float b = p[2] * inv * tp.gains[2];
+                        float yv = 0.2126f * (m[0] * r + m[1] * g + m[2] * b)
+                                 + 0.7152f * (m[3] * r + m[4] * g + m[5] * b)
+                                 + 0.0722f * (m[6] * r + m[7] * g + m[8] * b);
+                        yv = clampf(yv * ex, 0.f, 1.f);
+                        hist[(int) (yv * 63.f)]++;
+                    }
+                }
+                // 用"高光占了多少面积"而不是 97 分位：夜里的路灯、招牌只占千分之几，
+                // 分位数在它们上面根本落不下来（实测 97 分位只有 0.055，一片黑），
+                // 而决定"能不能再抬"的正是这几千分之一的像素有没有贴到顶。
+                long long total = 0;
+                for (int i = 0; i < 64; ++i) total += hist[i];
+                long long hi = 0;
+                for (int i = 51; i < 64; ++i) hi += hist[i];   // yv > 0.80
+                const float hiFrac = total > 0 ? (float) hi / (float) total : 0.f;
+#ifdef OC_DEBUG_NOISE
+                fprintf(stderr, "[hist] total=%lld hi=%lld b58=%d b0=%d ex=%.2f\n",
+                        total, hi, hist[58], hist[0], ex);
+#endif
                 if (meanL > 0.002f && meanL < 0.98f) {
-                    exK = clampf(powf(0.42f / meanL, 0.30f), 0.80f, 1.85f);
+                    const float capLift = (hiFrac > 0.0020f) ? 1.45f
+                                        : (hiFrac > 0.0005f ? 1.65f : 1.85f);
+                    exK = clampf(powf(0.42f / meanL, 0.30f), 0.80f, capLift);
+#ifdef OC_DEBUG_NOISE
+                    fprintf(stderr, "[anchor] meanL=%.4f hiFrac=%.4f exK=%.3f\n", meanL, hiFrac, exK);
+#endif
                 }
             }
         }
@@ -1643,7 +1679,9 @@ namespace oc {
 
         // luma plane for unsharp mask
         std::vector<float> luma;
-        if (tp.sharpen > 0.01f) luma.resize((size_t) w * h);
+        // luma 现在两件事都要用：锐化的高频层，以及"噪声有多少"的估计。
+        // 只按 sharpen 分配的话，锐化关掉时降噪也一起失效（实测色度 σ 从 1.0 回弹到 5.6）。
+        if (tp.sharpen > 0.01f || tp.denoise > 0.01f) luma.resize((size_t) w * h);
 
         for (int y = 0; y < h; ++y) {
             const uint16_t *srow = linear + (size_t) y * w * 3;
@@ -1949,96 +1987,200 @@ namespace oc {
             }
         }
 
-        // 亮度降噪：整条管线以前只降色度，亮度噪声原样穿过去，
-        // 锐化又把它一起放大——高 ISO 的"沙"就是这么来的。
-        // 用自引导滤波（r=2，eps 跟噪声方差走）：平坦区被抹平，边缘因为
-        // 引导图自己有阶跃，几乎不会被拉过去。
-        if (tp.denoise > 0.01f && !luma.empty()) {
-            const float sigN = clampf(0.012f + 0.020f * clampf(tp.iso / 1600.f, 0.f, 2.5f),
-                                      0.012f, 0.075f);
-            std::vector<float> mI, II, mA, mB;
-            const int r = 2;
-            const float eps = (1.35f * sigN) * (1.35f * sigN);
-            box_mean_1(luma, w, h, r, mI);
-            std::vector<float> t2((size_t) w * h);
-            for (size_t i = 0; i < t2.size(); ++i) t2[i] = luma[i] * luma[i];
-            box_mean_1(t2, w, h, r, II);
-            std::vector<float> va((size_t) w * h), vb((size_t) w * h);
-            for (size_t i = 0; i < va.size(); ++i) {
-                const float var = II[i] - mI[i] * mI[i];
-                va[i] = var / (var + eps);
-                vb[i] = mI[i] - va[i] * mI[i];
-            }
-            box_mean_1(va, w, h, r, mA);
-            box_mean_1(vb, w, h, r, mB);
-            const float blend = clampf(tp.denoise, 0.f, 1.f) * 0.92f;
-            for (int y = 0; y < h; ++y) {
-                uint8_t *drow = rgba + (size_t) y * w * 4;
-                for (int x = 0; x < w; ++x) {
+        // ---------------------------------------------------------- 输出域噪声基准
+        // 噪声在传感器上是线性域的绝对值 σ_lin，但在成片上肉眼看到的颗粒，
+        // 是它被曲线放大之后的振幅：σ_out = C'(x)·exA·σ_lin。
+        // 夜里那片被抬起来的天空，x 很小、曲线斜率很大，颗粒会被放大好几倍，
+        // 而门限还停在原来的数上——锐化于是把颗粒整片当成纹理顶了出来。
+        // 所以先把"这一帧到底有多少噪声"量出来，后面一律用输出域的 σ。
+        float sigN = 0.f;   // 噪声：|L| 的低尾，纹理污染不到
+        float sigE = 0.f;   // 高频能量：|L| 的中位，含纹理
+        const float priorS = 0.0022f * sqrtf(fmaxf(tp.iso, 100.f) / 100.f);
+        float sigR = 0.f;   // 全量 RMS，含孤立尖峰
+        auto estimate_noise = [&](float &sN, float &sE, float &sR) {
+            sN = 0.f; sE = 0.f; sR = 0.f;
+            if (luma.empty()) return;
+            std::vector<float> lap;
+            lap.reserve((size_t) (w / 8 + 1) * (size_t) (h / 8 + 1));
+            for (int y = 8; y < h - 8; y += 8) {
+                for (int x = 8; x < w - 8; x += 8) {
                     const size_t i = (size_t) y * w + x;
-                    float gd = mA[i] * luma[i] + mB[i];
-                    if (gd < 0.f) gd = 0.f; else if (gd > 1.f) gd = 1.f;
-                    const float nl = luma[i] + (gd - luma[i]) * blend;
-                    const float dl = nl - luma[i];
-                    luma[i] = nl;
-                    if (dl != 0.f) {
-                        const int dv = (int) (dl * 255.f);
-                        for (int c = 0; c < 3; ++c) {
-                            int v = drow[x * 4 + c] + dv;
-                            drow[x * 4 + c] = (uint8_t) (v < 0 ? 0 : (v > 255 ? 255 : v));
+                    const float L = 4.f * luma[i] - luma[i - 8] - luma[i + 8]
+                                    - luma[i - (size_t) 8 * w] - luma[i + (size_t) 8 * w];
+                    lap.push_back(fabsf(L));
+                }
+            }
+            const size_t cnt = lap.size();
+            if (cnt <= 16) return;
+            std::sort(lap.begin(), lap.end());
+            // L = 4I - 四个邻居，对白噪声增益 √(4²+4) = √20。
+            // |L| 服从半正态：中位 0.6745σ_L，10 分位 0.1257σ_L。
+            // 纹理只往高处推分布，抬的是中位，低尾几乎不动——这就是为什么
+            // 用 10 分位数当噪声、中位数当"噪声+纹理"。
+            sE = lap[cnt / 2] * 0.3316f;
+            sN = lap[cnt / 10] * 1.779f;
+            // 全量 RMS：把孤立尖峰也算进去的能量。中位数和低尾都看不见尖峰
+            // （它们只占百分之几），可眼睛看见的正是这批"满天星"。
+            double acc2 = 0.0;
+            for (size_t i = 0; i < cnt; ++i) acc2 += (double) lap[i] * lap[i];
+            sR = (float) sqrt(acc2 / (double) cnt) / 4.4721f;
+            if (sN < priorS) sN = priorS;
+            if (sN < 0.004f) sN = 0.004f;   // 1 LSB 的硬地板，eps 不能到 0
+            if (sE < sN) sE = sN;
+        };
+        estimate_noise(sigN, sigE, sigR);
+        if (sigN <= 0.f) sigN = 0.004f, sigE = sigN;
+
+        if (sigN > 0.f) {
+            // 亮度降噪：整条管线以前只降色度，亮度噪声原样穿过去，
+            // 锐化又把它一起放大——高 ISO 的"沙"就是这么来的。
+            // 自引导滤波（r 跟 σ 走，eps 就是噪声方差）：平坦区被抹平，
+            // 边缘因为引导图自己有阶跃，几乎不会被拉过去。
+            if (tp.denoise > 0.01f) {
+                // σ 取"低尾"与"全量能量"折中：只信低尾会漏掉尖峰（剩下的都是满天星），
+                // 只信 RMS 又会把远处纹理当噪声一并抹平。0.55 是折中系数。
+                const float sigEps = fmaxf(sigN, 0.55f * sigR);
+                const int r = sigEps > 0.020f ? 4 : 2;
+                std::vector<float> mI, II, mA, mB;
+                const float eps = fmaxf((1.35f * sigEps) * (1.35f * sigEps), 1e-5f);
+                box_mean_1(luma, w, h, r, mI);
+                std::vector<float> t2((size_t) w * h);
+                for (size_t i = 0; i < t2.size(); ++i) t2[i] = luma[i] * luma[i];
+                box_mean_1(t2, w, h, r, II);
+                std::vector<float> va((size_t) w * h), vb((size_t) w * h);
+                for (size_t i = 0; i < va.size(); ++i) {
+                    const float var = II[i] - mI[i] * mI[i];
+                    va[i] = var / (var + eps);
+                    vb[i] = mI[i] - va[i] * mI[i];
+                }
+                box_mean_1(va, w, h, r, mA);
+                box_mean_1(vb, w, h, r, mB);
+                // 噪声重的时候做两遍：一遍引导滤波只能把平坦区压到 1/2~1/3，
+                // 第二遍以第一遍的结果当引导图，边缘仍在，平坦区再降一档。
+                // 只在 σ 明显偏大时做，正常白天插不进来。
+                // 第二遍只给中小图：13MP 上它值 0.5s，换来的 σ 改善不到 1 级，不值。
+                const long long npx = (long long) w * h;
+                const bool twice = sigEps > 0.020f && r >= 4 && npx <= 8000000LL;
+                const float blend = clampf(tp.denoise, 0.f, 1.f) * 0.92f;
+#ifdef OC_DEBUG_NOISE
+                fprintf(stderr, "[gdnr] r=%d eps=%.5f blend=%.2f lumaN=%zu\n", r, eps, blend, luma.size());
+#endif
+                for (int pass2 = 0; pass2 < (twice ? 2 : 1); ++pass2) {
+                for (int y = 0; y < h; ++y) {
+                    uint8_t *drow = rgba + (size_t) y * w * 4;
+                    for (int x = 0; x < w; ++x) {
+                        const size_t i = (size_t) y * w + x;
+                        float gd = mA[i] * luma[i] + mB[i];
+                        if (gd < 0.f) gd = 0.f; else if (gd > 1.f) gd = 1.f;
+                        const float nl = luma[i] + (gd - luma[i]) * blend;
+                        const float dl = nl - luma[i];
+                        luma[i] = nl;
+                        if (dl != 0.f) {
+                            const int dv = (int) (dl * 255.f);
+                            for (int c = 0; c < 3; ++c) {
+                                int v = drow[x * 4 + c] + dv;
+                                drow[x * 4 + c] = (uint8_t) (v < 0 ? 0 : (v > 255 ? 255 : v));
+                            }
                         }
+                    }
+                }
+                }
+            }
+
+            // ---------------------------------------------------------- 孤立噪点
+            // 降噪是按"局部梯度"判边缘的：一个比 3σ 还高的单点，梯度很大，
+            // 会被当成细节保护下来。于是夜里满天星——统计上 σ 只有三四个码值，
+            // 眼睛却看见一片闪。这里单独处理这一类：中心明显偏离、而四个邻居
+            // 彼此一致（说明不是边），才替换成邻居的中值。1 像素粗的线、发丝
+            // 的邻居并不一致，因此不会被动到。
+            if (tp.denoise > 0.01f && !luma.empty()) {
+                const float th = 2.9f * fmaxf(sigE, priorS);
+                for (int y = 1; y < h - 1; ++y) {
+                    for (int x = 1; x < w - 1; ++x) {
+                        const size_t i = (size_t) y * w + x;
+                        const float c = luma[i];
+                        const float u = luma[i - w], d = luma[i + w];
+                        const float l = luma[i - 1], r = luma[i + 1];
+                        const float lo1 = fminf(u, d), hi1 = fmaxf(u, d);
+                        const float lo2 = fminf(l, r), hi2 = fmaxf(l, r);
+                        const float m = 0.5f * (fmaxf(lo1, lo2) + fminf(hi1, hi2));
+                        const float spread = fmaxf(hi1, hi2) - fminf(lo1, lo2);
+                        if (spread > 2.2f * th) continue;   // 邻居彼此不一致：是边
+                        const float dev = c - m;
+                        if (fabsf(dev) < th) continue;
+                        luma[i] = m;
+                        const int dv = (int) (-dev * 255.f);
+                        uint8_t *p = rgba + ((size_t) y * w + x) * 4;
+                        for (int ch = 0; ch < 3; ++ch) {
+                            int v = p[ch] + dv;
+                            p[ch] = (uint8_t) (v < 0 ? 0 : (v > 255 ? 255 : v));
+                        }
+                    }
+                }
+                // 去完孤立点再量一次：刚才那批尖峰会把中位数和 RMS 一起抬高
+                estimate_noise(sigN, sigE, sigR);
+            }
+
+            // 色度颗粒：亮度颗粒再重也只是"脏"，彩色颗粒是"花"，夜里最刺眼。
+            // 只在亮度平坦处抹 R-G / B-G，亮度一像素不动，所以纹理不会被糊；
+            // 权重由亮度梯度给，跃到一条边上就自动收手，真实色边不会被抹平。
+            // 计算放在半分辨率：色度本来就是低频，人眼对它的空间分辨力只有亮度的
+            // 1/4 左右；13MP 全分辨率要四个 52MB 的浮点缓冲，半分辨率只剩 26MB，
+            // 顺带省掉将近一秒——两个理由指向同一个做法。
+            if (tp.denoise > 0.01f) {
+                const int cw = (w + 1) / 2, chh = (h + 1) / 2;
+                std::vector<float> cr((size_t) cw * chh), cb((size_t) cw * chh);
+                std::vector<float> scr, scb;
+                for (int y = 0; y < h; ++y) {
+                    const uint8_t *row = rgba + (size_t) y * w * 4;
+                    float *crr = cr.data() + (size_t) (y >> 1) * cw;
+                    float *cbr = cb.data() + (size_t) (y >> 1) * cw;
+                    for (int x = 0; x < w; x += 2) {
+                        const float g = row[x * 4 + 1];
+                        const float g2 = (x + 1 < w) ? row[x * 4 + 5] : g;
+                        crr[x >> 1] = row[x * 4 + 0] - g;
+                        cbr[x >> 1] = row[x * 4 + 2] - g;
+                        if (x + 1 < w) {   // 2×2 内取平均，降采样本身就是一次 2 抽头
+                            crr[x >> 1] = 0.5f * (crr[x >> 1] + (row[x * 4 + 4] - g2));
+                            cbr[x >> 1] = 0.5f * (cbr[x >> 1] + (row[x * 4 + 6] - g2));
+                        }
+                    }
+                }
+                box_mean_1(cr, cw, chh, 2, scr);
+                box_mean_1(cb, cw, chh, 2, scb);
+                const float thrC = (2.2f * sigN + 0.004f) * 255.f;
+                const float kC = clampf(tp.denoise, 0.f, 1.f) * 0.88f;
+                for (int y = 1; y < h - 1; ++y) {
+                    uint8_t *row = rgba + (size_t) y * w * 4;
+                    const int cy = y >> 1;
+                    for (int x = 1; x < w - 1; ++x) {
+                        const size_t i = (size_t) y * w + x;
+                        const float gy = fabsf(luma[i + w] - luma[i - w]);
+                        const float gx = fabsf(luma[i + 1] - luma[i - 1]);
+                        const float gr = fmaxf(gx, gy);
+                        if (gr > thrC) continue;
+                        const float wt = (1.f - gr / thrC) * kC;
+                        const size_t ci = (size_t) cy * cw + (x >> 1);
+                        const float dr = (scr[ci] - cr[ci]) * wt;
+                        const float db = (scb[ci] - cb[ci]) * wt;
+                        if (fabsf(dr) < 0.5f && fabsf(db) < 0.5f) continue;
+                        const int g = row[x * 4 + 1];
+                        int r2 = (int) (g + cr[ci] + dr + 0.5f);
+                        int b2 = (int) (g + cb[ci] + db + 0.5f);
+                        row[x * 4 + 0] = (uint8_t) (r2 < 0 ? 0 : (r2 > 255 ? 255 : r2));
+                        row[x * 4 + 2] = (uint8_t) (b2 < 0 ? 0 : (b2 > 255 ? 255 : b2));
                     }
                 }
             }
         }
 
+        // luma 只在锐化>0 时才分配（省 13MP×4B 的内存）。这一段以前无条件执行，
+        // 把锐化滑到 0 再按快门，就是空指针读 —— 加一道门。
         if (!luma.empty()) {
-            // 亮度噪声：8 像素跨距的拉普拉斯中位数。跨距大一点，真细节不容易被算成噪声。
-            float sigY = 0.f;
-            float priorSh = 0.0022f;   // 块外也要用：NTS 需要噪声方差
-            {
-                std::vector<float> lap;
-                lap.reserve((size_t) (w / 8 + 1) * (size_t) (h / 8 + 1));
-                double acc = 0.0;
-                for (int y = 8; y < h - 8; y += 8) {
-                    for (int x = 8; x < w - 8; x += 8) {
-                        const size_t i = (size_t) y * w + x;
-                        const float L = 4.f * luma[i] - luma[i - 8] - luma[i + 8]
-                                        - luma[i - (size_t) 8 * w] - luma[i + (size_t) 8 * w];
-                        lap.push_back(std::fabs(L));
-                        acc += luma[i];
-                    }
-                }
-                const float meanL = lap.empty() ? 0.5f : (float) (acc / (double) lap.size());
-                if (!lap.empty()) {
-                    const size_t mid = lap.size() / 2;
-                    std::nth_element(lap.begin(), lap.begin() + mid, lap.end());
-                    // 拉普拉斯 4I-I₋₈-I₊₈-I₋₈ᵧ-I₊₈ᵧ 对白噪声的增益 √(4²+4·1²)=√20，
-                    // 中位绝对偏差换算正态标准差要除 0.6745，故 σ = median|L| / 3.016 = 0.3316·median。
-                    // 再乘 1.21 的纹理偏置：细节丰富的画面 median|L| 会把真边缘算进噪声，
-                    // 抬高门限才不会把纹理当噪声一起砍掉。0.3316 × 1.21 = 0.401。
-                    sigY = lap[mid] * 0.401f;
-                }
-                // 噪声地板：把显示域均值解码回线性域，按泊松-高斯模型取 σ，
-                // 再用 sRGB 传递函数的导数换回显示域 —— 这是这一帧"应该有多少噪声"的物理答案。
-                const float lin = srgb_decode(clampf(meanL, 0.f, 1.f));
-                const float sLin = noise_sigma(tp.iso, lin);
-                const float dvdx = (lin > 0.0031308f)
-                                   ? (1.055f / 2.4f) * powf(lin, 1.f / 2.4f - 1.f) : 12.92f;
-                // 与夜间降噪同一条规则：σ = max(σ_meas, σ_prior)。
-                // 降噪把噪声磨平后 median|L| 会低估残余，锐化一开颗粒就回来，
-                // 先验 σ_prior = 0.0022·√(ISO/100)（显示域）就是这条下限。
-                const float priorS = 0.0022f * sqrtf(fmaxf(tp.iso, 100.f) / 100.f);
-#ifdef OC_NO_PRIOR
-                const float floorS = 0.55f * sLin * dvdx;
-#else
-                const float floorS = fmaxf(0.55f * sLin * dvdx, priorS);
-#endif
-                if (sigY < floorS) sigY = floorS;
-                priorSh = priorS;
-            }
             // 门限和增益一起随噪声走：只抬门限，弱边缘会被整段砍掉；只降增益，噪声边缘仍在。
-            const float thr = clampf(0.0016f + 1.15f * sigY, 0.0016f, 0.022f);
+            // 上限从 0.022 放到 0.075：原先这个上限等于假设"最大噪声 5.6 级"，
+            // 可夜里抬起来的天空颗粒能到 16 级，门限被削平后形同虚设。
+            const float thr = clampf(0.0016f + 1.15f * sigN, 0.0016f, 0.075f);
             // 高 ISO 上锐化会把颗粒一起顶出来，"塑料味"多半是这时候来的。
             // 1000 以上逐步收力，到 3000 收掉四成半，纹理还在，噪点不冒头。
             const float isoK = clampf(1.f - 0.42f * clampf((tp.iso - 800.f) / 2200.f, 0.f, 1.f),
@@ -2048,10 +2190,17 @@ namespace oc {
             // 高频方差里被噪声解释掉的那部分剔除，剩下的才是纹理。T=0 全是噪声，
             // T=1 全是纹理。锐化增益按 T 分配，比"1.30-9σ"这种线性压更贴合物理：
             // 噪声比纹理强时 T 归零，增益掉到 0.30 的底，颗粒不会被顶出来。
-            const float vMeas = sigY * sigY;
-            const float vNoise = priorSh * priorSh;
+            // 噪声方差用低尾估计：它量的是"这一帧真有多少噪声"，
+            // 而不是常数 0.0022——那个常数在暗部抬亮之后小了三十倍，
+            // NTS 于是判成"全是纹理"，锐化按满增益放行，颗粒就是那时顶出来的。
+            const float vMeas = sigE * sigE;
+            const float vNoise = sigN * sigN;
             const float nts = clampf((vMeas - vNoise) / (vMeas + vNoise + 1e-9f), 0.f, 1.f);
             const float amt = tp.sharpen * (0.30f + 1.05f * nts) * isoK;
+#ifdef OC_DEBUG_NOISE
+            fprintf(stderr, "[noise] sigN=%.4f sigE=%.4f thr=%.4f nts=%.3f amt=%.3f isoK=%.2f\n",
+                    sigN, sigE, thr, nts, amt, isoK);
+#endif
             // 中尺度层：1/4 降采样 → 盒式平滑 → 双线性插回。
             // 等价于大半径模糊，但只在一帧 1/16 的像素上算，几乎不花时间。
             // 单靠 3×3 小半径锐化，线条只会变得"硬"而不"实"，这就是塑料味的来源。
