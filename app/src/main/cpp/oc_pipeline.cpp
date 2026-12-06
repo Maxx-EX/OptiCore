@@ -372,6 +372,17 @@ namespace oc {
         std::vector<float> cb, cr, var, yl;
         float sigU = 0.f, sigV = 0.f;
         float kU = 0.f, kV = 0.f;   // 实际生效的混合上限（含 ISO 增益）
+        // 逐格 σ：整张图一个 σ 会让暗部欠压、亮部过压
+        int tw = 0, th = 0;
+        std::vector<float> tileU, tileV;
+
+        inline float sig_at(int qx, int qy, bool chV) const {
+            if (tw <= 0) return chV ? sigV : sigU;
+            int tx = qx / 8, ty = qy / 8;
+            if (tx >= tw) tx = tw - 1;
+            if (ty >= th) ty = th - 1;
+            return chV ? tileV[(size_t) ty * tw + tx] : tileU[(size_t) ty * tw + tx];
+        }
     };
 
     static void build_chroma_guide(const uint16_t *linear, int w, int h,
@@ -444,6 +455,52 @@ namespace oc {
         if (g.sigV < sigPrior) g.sigV = sigPrior;
         // Cr 的噪声普遍高于 Cb，同一传感器实测约 1.15–1.3 倍，这里做保守补偿
         if (g.sigV < g.sigU * 1.15f) g.sigV = g.sigU * 1.15f;
+
+        // 逐格 σ：8×8 个 1/4 像素算一格（对应 32×32 源像素）。
+        // 亮部散粒噪声小、暗部大，用一个全局 σ 会把亮部细节白磨、暗部又压不干净。
+        // 每格仍受全局 σ 的 0.55–1.8 倍约束——格子太小很容易把纹理当成噪声。
+        {
+            const int TS = 8;
+            g.tw = (qw + TS - 1) / TS;
+            g.th = (qh + TS - 1) / TS;
+            const size_t tn = (size_t) g.tw * g.th;
+            g.tileU.assign(tn, g.sigU);
+            g.tileV.assign(tn, g.sigV);
+            std::vector<float> lap;
+            for (int ty = 0; ty < g.th; ++ty) {
+                for (int tx = 0; tx < g.tw; ++tx) {
+                    const int x0 = tx * TS, y0 = ty * TS;
+                    const int x1 = std::min(qw - 2, x0 + TS - 1);
+                    const int y1 = std::min(qh - 2, y0 + TS - 1);
+                    double sy = 0.0;
+                    int cnt = 0;
+                    lap.clear();
+                    for (int y = std::max(1, y0); y <= y1; ++y) {
+                        for (int x = std::max(1, x0); x <= x1; ++x) {
+                            const size_t i = (size_t) y * qw + x;
+                            lap.push_back(std::fabs(4.f * g.cb[i] - g.cb[i - 1] - g.cb[i + 1]
+                                                    - g.cb[i - qw] - g.cb[i + qw]));
+                            sy += g.yl[i];
+                            cnt++;
+                        }
+                    }
+                    if (cnt < 8) continue;
+                    const size_t mid = lap.size() / 2;
+                    std::nth_element(lap.begin(), lap.begin() + mid, lap.end());
+                    const float meas = lap[mid] * 0.40f;
+                    const float meanY = (float) (sy / cnt);
+                    // 散粒噪声先验随信号回落：越暗越多噪（线性域 0.18 视作参考点）
+                    const float dark = clampf(1.f - meanY / 0.18f, 0.f, 1.f);
+                    const float prior = sigPrior * (1.f + 1.6f * dark);
+                    float su = std::max(meas, prior);
+                    float sv = su * 1.18f;
+                    su = clampf(su, g.sigU * 0.55f, g.sigU * 1.8f);
+                    sv = clampf(sv, g.sigV * 0.55f, g.sigV * 1.8f);
+                    g.tileU[(size_t) ty * g.tw + tx] = su;
+                    g.tileV[(size_t) ty * g.tw + tx] = sv;
+                }
+            }
+        }
 
         // 核尺寸随噪声走：噪得厉害才敢开 5×5，干净的画面用 3×3 少动细节
         const float sigAvg = 0.5f * (g.sigU + g.sigV);
@@ -693,8 +750,11 @@ namespace oc {
                     const int vy = (int) clampf(sy + 0.5f, 0.f, cg.h - 1.f);
                     const float vn = clampf(cg.var[(size_t) vy * cg.w + vx] * 3000.f, 0.f, 1.f);
                     const float flat = 1.f / (1.f + 3.f * vn);
-                    const float kU = clampf(tp.denoise * clampf(cg.sigU / 0.012f, 0.f, 1.f) * flat, 0.f, 0.95f);
-                    const float kV = clampf(tp.denoise * clampf(cg.sigV / 0.012f, 0.f, 1.f) * flat, 0.f, 0.95f);
+                    // σ 逐格取：暗角压得狠一点，亮部收着，细节留住
+                    const float sU = cg.sig_at(vx, vy, false);
+                    const float sV = cg.sig_at(vx, vy, true);
+                    const float kU = clampf(tp.denoise * clampf(sU / 0.012f, 0.f, 1.f) * flat, 0.f, 0.95f);
+                    const float kV = clampf(tp.denoise * clampf(sV / 0.012f, 0.f, 1.f) * flat, 0.f, 0.95f);
                     if (kU > 0.002f || kV > 0.002f) {
                         float y0, cb0, cr0;
                         lin2ycc(nr, ng, nb, y0, cb0, cr0);
