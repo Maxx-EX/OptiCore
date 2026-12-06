@@ -808,6 +808,24 @@ namespace oc {
     }
 
 
+
+    /**
+     * 传感器噪声模型（泊松-高斯混合）：
+     *   σ²(x) = a·x + b ，x 为线性归一化信号
+     * a 是散粒噪声项（等效满阱电子数的倒数），b 是读出噪声的方差。
+     * 满阱按 ISO100 的 8000e- 估，读出噪声按 2e- 估，于是
+     *   a = ISO / (100 · 8000)，b = (2 · ISO / (100 · 8000))²
+     * 这个模型比"整幅一个 σ"准得多：暗部 σ 小，亮部 σ 大，
+     * 门限跟着走，暗部能多抹、亮部不多抹。
+     */
+    static inline float noise_sigma(float iso, float x) {
+        const float ne = 8000.f * 100.f / fmaxf(iso, 50.f);   // 等效满阱电子数
+        const float a = 1.f / ne;
+        const float b = (2.f / ne) * (2.f / ne);
+        const float v = a * fmaxf(x, 0.f) + b;
+        return sqrtf(v);
+    }
+
     // ---------------------------------------------------------- 夜间专项
     // 盒式模糊（分离式，边界钳位），只用于 1/16 的辉光场，代价可以忽略。
     static void oc_box_blur(std::vector<float> &a, int w, int h, int r) {
@@ -1026,9 +1044,10 @@ namespace oc {
                     const float wg = 1.f / (1.f + (dl / tau) * (dl / tau));
                     ws += wg; sr += q[0] * wg; sg += q[1] * wg; sb += q[2] * wg;
                 }
-                // 邻域里只要有一条边（最大差 > 0.024），这个像素就整格放过：
+                // 邻域里只要有一条边（最大差 > 门限），这个像素就整格放过：
                 // 夜间暗部的电线、树枝、砖缝都是这个量级，宁可留一点噪声也不糊细节。
-                const float edgeGate = clampf((0.024f - mx) / 0.008f, 0.f, 1.f);
+                const float gateTh = 2.2f * noise_sigma(iso, Lc) + 0.004f;
+                const float edgeGate = clampf((gateTh - mx) / (gateTh * 0.42f), 0.f, 1.f);
                 const float k = gain * dark * 0.72f * edgeGate;
                 o[0] = c[0] + (sr / ws - c[0]) * k;
                 o[1] = c[1] + (sg / ws - c[1]) * k;
@@ -1054,7 +1073,8 @@ namespace oc {
                     const float wg = 1.f / (1.f + (dl / tau) * (dl / tau));
                     ws += wg; sr += q[0] * wg; sg += q[1] * wg; sb += q[2] * wg;
                 }
-                const float edgeGate = clampf((0.024f - mx) / 0.008f, 0.f, 1.f);
+                const float gateTh = 2.2f * noise_sigma(iso, Lc) + 0.004f;
+                const float edgeGate = clampf((gateTh - mx) / (gateTh * 0.42f), 0.f, 1.f);
                 const float k = gain * dark * 0.72f * edgeGate;
                 const float res[3] = {
                     dst[0] + (sr / ws - dst[0]) * k,
@@ -1078,9 +1098,10 @@ namespace oc {
                             ws2 += wg; sr2 += q[0] * wg; sg2 += q[1] * wg; sb2 += q[2] * wg;
                         }
                     }
-                    const float flat = clampf((0.015f - mxv) / 0.006f, 0.f, 1.f);
+                    const float flatTh = 1.15f * noise_sigma(iso, Lc) + 0.0025f;
+                    const float flat = clampf((flatTh - mxv) / (flatTh * 0.55f), 0.f, 1.f);
                     if (flat > 0.02f) {
-                        const float kk = 0.55f * flat;
+                        const float kk = 0.64f * flat;
                         lin[((size_t) y * w + x) * 3 + 0] = (uint16_t) clampf(
                             (res[0] + (sr2 / ws2 - res[0]) * kk) * 65535.f, 0.f, 65535.f);
                         lin[((size_t) y * w + x) * 3 + 1] = (uint16_t) clampf(
@@ -1694,19 +1715,36 @@ namespace oc {
             {
                 std::vector<float> lap;
                 lap.reserve((size_t) (w / 8 + 1) * (size_t) (h / 8 + 1));
+                double acc = 0.0;
                 for (int y = 8; y < h - 8; y += 8) {
                     for (int x = 8; x < w - 8; x += 8) {
                         const size_t i = (size_t) y * w + x;
                         const float L = 4.f * luma[i] - luma[i - 8] - luma[i + 8]
                                         - luma[i - (size_t) 8 * w] - luma[i + (size_t) 8 * w];
                         lap.push_back(std::fabs(L));
+                        acc += luma[i];
                     }
                 }
+                const float meanL = lap.empty() ? 0.5f : (float) (acc / (double) lap.size());
                 if (!lap.empty()) {
                     const size_t mid = lap.size() / 2;
                     std::nth_element(lap.begin(), lap.begin() + mid, lap.end());
-                    sigY = lap[mid] * 0.40f;
+                    // 拉普拉斯 4I-I₋₈-I₊₈-I₋₈ᵧ-I₊₈ᵧ 对白噪声的增益 √(4²+4·1²)=√20，
+                    // 中位绝对偏差换算正态标准差要除 0.6745，故 σ = median|L| / 3.016 = 0.3316·median。
+                    // 再乘 1.21 的纹理偏置：细节丰富的画面 median|L| 会把真边缘算进噪声，
+                    // 抬高门限才不会把纹理当噪声一起砍掉。0.3316 × 1.21 = 0.401。
+                    sigY = lap[mid] * 0.401f;
                 }
+                // 噪声地板：把显示域均值解码回线性域，按泊松-高斯模型取 σ，
+                // 再用 sRGB 传递函数的导数换回显示域 —— 这是这一帧"应该有多少噪声"的物理答案。
+                const float lin = srgb_decode(clampf(meanL, 0.f, 1.f));
+                const float sLin = noise_sigma(tp.iso, lin);
+                const float dvdx = (lin > 0.0031308f)
+                                   ? (1.055f / 2.4f) * powf(lin, 1.f / 2.4f - 1.f) : 12.92f;
+                // 夜间降噪已经把噪声磨平，median|L| 会低估残余噪声，锐化一开就重新冒颗粒。
+                // 用模型给一个地板，噪声不会被"看不见"。
+                const float floorS = 0.55f * sLin * dvdx;
+                if (sigY < floorS) sigY = floorS;
             }
             // 门限和增益一起随噪声走：只抬门限，弱边缘会被整段砍掉；只降增益，噪声边缘仍在。
             const float thr = clampf(0.0016f + 1.15f * sigY, 0.0016f, 0.022f);

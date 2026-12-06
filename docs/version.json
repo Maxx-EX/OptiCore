@@ -1,15 +1,14 @@
 {
-  "versionCode": 53,
-  "versionName": "1.29.0",
+  "versionCode": 54,
+  "versionName": "1.30.0",
   "date": "2026-12-06",
   "size": "3.4 MB",
-  "apk": "https://aka.doubaocdn.com/s/IP9Z5KhR7s",
+  "apk": "https://aka.doubaocdn.com/s/nrrpVJlUOf",
   "notes": [
-    "夜间降噪拉到极限：面纱改最大值扩散场，暗部三尺度、带边缘门控",
-    "合成夜景实测：颗粒 -52%、面纱 -62%，灯芯与暗部细节不损失",
-    "录像电子防抖：陀螺仪分离手抖与慢摇，位移限幅 3%",
-    "远景锐化第三版：远景细纹理 1.40x，硬边不新增白线",
-    "新增《算法白皮书》PDF（含无定工作室水印）"
+    "引入泊松-高斯噪声模型 σ²(x)=a·x+b，夜间门限随 ISO 与亮度自适应",
+    "锐化加噪声地板，夜间不再重冒颗粒",
+    "新增 12 页《公式手册》PDF：光学/信号/颜色/多帧/量化完整推导",
+    "回归 12 项全绿，合成夜景颗粒 σ=4.20、面纱 13.3"
   ],
-  "source": "https://aka.doubaocdn.com/s/tem8UHkUb2"
+  "source": "https://aka.doubaocdn.com/s/ypjCU3a9gV"
 }
