@@ -56,6 +56,7 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
 
     /** 人像：磨皮强度 0..1 */
     @Volatile var beauty = 0f
+    @Volatile var sharp = 0f
     /** 人像：肤色暖度 −1..1 */
     @Volatile var skinWarm = 0f
     /** 人像：高光柔光 0..1 */
@@ -144,6 +145,7 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
         private var uVig = -1
         private var uBokeh = -1
         private var uDenoise = -1
+        private var uSharp = -1
         private var uTint = -1
         private var uPeaking = -1
         private var uZebra = -1
@@ -296,6 +298,7 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
             uVig = GLES30.glGetUniformLocation(program, "uVig")
             uBokeh = GLES30.glGetUniformLocation(program, "uBokeh")
             uDenoise = GLES30.glGetUniformLocation(program, "uDenoise")
+            uSharp = GLES30.glGetUniformLocation(program, "uSharp")
             uTint = GLES30.glGetUniformLocation(program, "uTint")
             uPeaking = GLES30.glGetUniformLocation(program, "uPeaking")
             uZebra = GLES30.glGetUniformLocation(program, "uZebra")
@@ -459,6 +462,7 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
             GLES30.glUniform1f(uVig, vignette)
             GLES30.glUniform1f(uBokeh, bokeh)
             GLES30.glUniform1f(uDenoise, denoise)
+            GLES30.glUniform1f(uSharp, sharp)
             GLES30.glUniform1f(uTint, tint)
             GLES30.glUniform2f(uTexel, 1f / size.width, 1f / size.height)
             GLES30.glUniform1f(uFlip, if (mirror) 1f else 0f)
@@ -562,6 +566,7 @@ uniform float uClarity;
 uniform float uFalse;
 uniform float uBeauty, uSkinWarm, uSoft, uVig, uBokeh;
 uniform float uDenoise;
+uniform float uSharp;
 uniform vec2 uTexel;
 uniform float uFlip;
 in vec2 vUv;
@@ -707,6 +712,18 @@ void main(){
         bl.g *= 1.0 + 0.10 * uTint;
         float w = (1.0 - sk) * uBokeh;
         c = mix(c, bl, clamp(w, 0.0, 0.92));
+    }
+
+    // 取景轻锐化：前置镜头本身偏软，加上预览放大，画面看着是糊的。
+    // 只补中高频，且要求落差超过噪声门限才加——不然暗部会被推出颗粒感。
+    if (uSharp > 0.001) {
+        vec3 n = (texture(uTex, uv + vec2(uTexel.x, 0.0)).rgb
+                + texture(uTex, uv - vec2(uTexel.x, 0.0)).rgb
+                + texture(uTex, uv + vec2(0.0, uTexel.y)).rgb
+                + texture(uTex, uv - vec2(0.0, uTexel.y)).rgb) * 0.25 * uExposure;
+        float d = luma(c) - luma(n);
+        float gate = smoothstep(0.004, 0.042, abs(d));
+        c += vec3(clamp(d * gate * uSharp * 1.6, -0.06, 0.06));
     }
 
     // 高光肩部：只压 0.72 以上，滚降而不是硬切，天空和灯不会再糊成一块白

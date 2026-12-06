@@ -129,10 +129,13 @@ class OverlayView(context: Context) : View(context), SensorEventListener {
         // 对焦框
         if (focusX > 0) {
             val half = dp(34f) * (1.25f - 0.25f * focusT)
-            val x0 = focusX - half
-            val y0 = focusY - half
-            val x1 = focusX + half
-            val y1 = focusY + half
+            // 靠边对焦时框会有一半画到屏幕外，看着像多余的角标；先夹进画面再画
+            val cx = focusX.coerceIn(half + dp(2f), w - half - dp(2f))
+            val cy = focusY.coerceIn(half + dp(2f), h - half - dp(2f))
+            val x0 = cx - half
+            val y0 = cy - half
+            val x1 = cx + half
+            val y1 = cy + half
             val arm = dp(12f)
             val p = if (locked) accent else solid
             canvas.drawLine(x0, y0, x0 + arm, y0, p)

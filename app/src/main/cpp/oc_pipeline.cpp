@@ -1475,6 +1475,22 @@ namespace oc {
             }
         }
 
+        // 逐帧局部对比度：在 1/4 亮度上算就够了，用来给"纹理清楚的帧"多一点话语权。
+        // 对齐后的亚像素偏移不做补偿——位移本来只有几个像素，对比度没有这么精细的意义。
+        std::vector<float> cont;
+        if (qw > 2 && qh > 2) {
+            cont.assign((size_t) qw * qh, 0.f);
+            for (int y = 1; y < qh - 1; ++y) {
+                for (int x = 1; x < qw - 1; ++x) {
+                    const size_t i = (size_t) y * qw + x;
+                    const float l = curLuma[i];
+                    const float lap = std::fabs(4.f * l - curLuma[i - 1] - curLuma[i + 1]
+                                                - curLuma[i - qw] - curLuma[i + qw]);
+                    cont[i] = lap > 48.f ? 1.f : lap * (1.f / 48.f);
+                }
+            }
+        }
+
         const float g = gain <= 0.f ? 1.f : gain;
         const float cx = w * 0.5f, cy = h * 0.5f;
         for (int y = 0; y < h; ++y) {
@@ -1507,7 +1523,24 @@ namespace oc {
                 const float L = 0.2126f * lr + 0.7152f * lg + 0.0722f * lb;
                 // 钟形权重：0.18 中灰附近最高，0 与 1 两端几乎为 0
                 const float t = (L - 0.18f) / 0.30f;
-                const float wgt = expf(-t * t) + 0.015f;
+                float wgt = expf(-t * t) + 0.015f;
+                // 通道已经贴顶的像素不可信：钟形只是"偏爱中灰"，对 0.99 还留着一点权重，
+                // 而 0.99 和 1.00 在 8 位里根本分不出谁裁了。这里直接砍掉，让短曝光帧接手高光。
+                if (c[0] > 0.985f || c[1] > 0.985f || c[2] > 0.985f) wgt *= 0.18f;
+                // 同一块暗部，亮帧的信噪比高得多；按亮度给一个温和的下限，不把暗帧判死
+                wgt *= clampf(L * 20.f, 0.25f, 1.f);
+                if (!cont.empty()) {
+                    float cq;
+                    if (useSim) {
+                        const float px = x - cx;
+                        const float qx2 = ((1.f + sa) * px - sb * (y - cy) + cx + stx) * 0.25f;
+                        const float qy2 = (sb * px + (1.f + sa) * (y - cy) + cy + sty) * 0.25f;
+                        cq = bilin_f(cont, qw, qh, qx2, qy2);
+                    } else {
+                        cq = bilin_f(cont, qw, qh, (x + dx) * 0.25f, (y + dy) * 0.25f);
+                    }
+                    wgt *= 1.f + 0.9f * cq;
+                }
                 orow[x * 3 + 0] += lr * wgt;
                 orow[x * 3 + 1] += lg * wgt;
                 orow[x * 3 + 2] += lb * wgt;

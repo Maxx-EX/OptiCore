@@ -121,17 +121,27 @@ object Capabilities {
         return out
     }
 
-    /** 预览流尺寸：优先 16:9 且不超过 1920x1080，兼顾天玑 700 这类中端 SoC 的带宽。 */
-    fun previewSize(ctx: Context, cameraId: String): Size {
+    /**
+     * 预览流尺寸：取长边不超过 1920 里最大的一档。
+     *
+     * 以前按"最接近 720p"挑，前置摄像头只有 4:3 档位时会落到 1280×960，
+     * 再填进 720×1600 的竖屏要放大 1.25 倍，取景一眼就软。
+     * 像素够了才能谈清晰，剩下的交给着色器里那层轻锐化。
+     */
+    fun previewSize(ctx: Context, cameraId: String, hi: Boolean = true): Size {
         val mgr = ctx.getSystemService(Context.CAMERA_SERVICE) as CameraManager
         val c = mgr.getCameraCharacteristics(cameraId)
         val map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) as StreamConfigurationMap
         @Suppress("DEPRECATION")
         val sizes = map.getOutputSizes(android.graphics.SurfaceTexture::class.java)?.toList()
             ?: listOf(Size(1280, 720))
-        val wide = sizes.filter { it.width * 9 == it.height * 16 && it.width <= 1920 }
-        val pool = if (wide.isNotEmpty()) wide else sizes
-        return pool.minByOrNull { abs(it.width * it.height - 1280 * 720) } ?: pool.first()
+        if (!hi) {
+            val near = sizes.filter { maxOf(it.width, it.height) <= 1280 }
+            return near.maxByOrNull { it.width.toLong() * it.height } ?: Size(1280, 720)
+        }
+        val capped = sizes.filter { maxOf(it.width, it.height) <= 1920 }
+        val pool = capped.ifEmpty { sizes }
+        return pool.maxByOrNull { it.width.toLong() * it.height } ?: Size(1280, 720)
     }
 
     fun listCameras(ctx: Context): List<String> =

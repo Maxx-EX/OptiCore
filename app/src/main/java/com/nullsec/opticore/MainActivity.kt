@@ -118,6 +118,7 @@ class MainActivity : Activity() {
     private var beauty = 0.4f
     private var videoBeauty = 0.35f
     private var video4k = false
+    private var hiPreview = true
     private var skinWarm = 0.35f
     private var softGlow = 0.2f
     private var vig = 0.18f
@@ -214,6 +215,8 @@ class MainActivity : Activity() {
     }
 
     private fun loadLook() {
+        hiPreview = getSharedPreferences("opticore", Context.MODE_PRIVATE)
+            .getBoolean("preview_hi", true)
         Look.dark = getSharedPreferences("opticore", Context.MODE_PRIVATE)
             .getBoolean("look_dark", true)
     }
@@ -224,6 +227,15 @@ class MainActivity : Activity() {
         getSharedPreferences("opticore", Context.MODE_PRIVATE).edit()
             .putBoolean("look_dark", dark).apply()
         Look.dark = dark
+        recreate()
+    }
+
+    /** 预览清晰度：高清取设备最大档，省电退回 1280×720。改完要重开相机。 */
+    private fun setHiPreview(hi: Boolean) {
+        if (hiPreview == hi) return
+        getSharedPreferences("opticore", Context.MODE_PRIVATE).edit()
+            .putBoolean("preview_hi", hi).apply()
+        hiPreview = hi
         recreate()
     }
 
@@ -785,6 +797,16 @@ class MainActivity : Activity() {
         lookRow.addView(lookChip("浅色", false))
         panel.addView(lookRow)
 
+        panel.addView(sectionTitle("取景清晰度"))
+        val pvRow = row()
+        val hiChip = chip("高清") { setHiPreview(true) }
+        paintToggle(hiChip, hiPreview)
+        val loChip = chip("省电") { setHiPreview(false) }
+        paintToggle(loChip, !hiPreview)
+        pvRow.addView(hiChip)
+        pvRow.addView(loChip)
+        panel.addView(pvRow)
+
         panel.addView(sectionTitle("录像磨皮"))
         val vbRow = row()
         listOf(0f to "关", 0.3f to "低", 0.6f to "中", 1f to "高").forEach { pair ->
@@ -1133,6 +1155,13 @@ class MainActivity : Activity() {
         controller?.shadow = shadow
         // 取景也跑同一套色度抑制，取景与成片观感才一致；录像走同一着色器，自动带上
         preview.denoise = denoise
+        // 取景轻锐化：前置镜头偏软、预览还要放大，不补一层看着就是糊的。
+        // 人像模式收一半，磨皮和锐化同时拉满会互相打架。
+        preview.sharp = when {
+            video4k -> 0f
+            mode == Mode.PORTRAIT -> 0.32f
+            else -> 0.55f
+        }
         when (mode) {
             Mode.PORTRAIT -> {
                 preview.beauty = beauty
@@ -1490,7 +1519,7 @@ class MainActivity : Activity() {
         }.coerceAtLeast(0)
 
         val camId = cameraIds[cameraIndex]
-        val pvSize = Capabilities.previewSize(this, camId)
+        val pvSize = Capabilities.previewSize(this, camId, hiPreview)
         preview.previewSize = pvSize
 
         val ctl = CameraController(this)
