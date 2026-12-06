@@ -2091,51 +2091,172 @@ namespace oc {
     // ------------------------------------------------------- 单摄分层虚化
     // 没有深度图，只有肤色掩膜 + 圆盘采样。边缘一定会破，所以强度可调、
     // 混合上限压到 0.92，宁可虚化不够也不出"贴纸感"。
-    static inline float skin_mask_rgb(float r, float g, float b) {
+    static inline float smoothstep01(float e0, float e1, float x) {
+        float t = (x - e0) / (e1 - e0);
+        t = t < 0.f ? 0.f : (t > 1.f ? 1.f : t);
+        return t * t * (3.f - 2.f * t);
+    }
+
+    // 肤色概率：给的是一个软值，不是 0/1 的硬判定。
+    // 硬判定会在脸颊与背景之间拉出一条刀切边，虚化权重跟着台阶跳变，
+    // 出片就是"脸边上糊一圈、再外面一圈清楚的块"。
+    static inline float skin_prob(float r, float g, float b) {
         const float y = 0.299f * r + 0.587f * g + 0.114f * b;
         const float cb = -0.168736f * r - 0.331264f * g + 0.5f * b + 0.5f;
         const float cr = 0.5f * r - 0.418688f * g - 0.081312f * b + 0.5f;
-        return (y > 0.12f && cb > 0.29f && cb < 0.51f && cr > 0.51f && cr < 0.69f) ? 1.f : 0.f;
+        float dcb = (cb - 0.400f) / 0.115f;
+        float dcr = (cr - 0.600f) / 0.095f;
+        const float d = dcb * dcb + dcr * dcr;
+        float chroma = 1.f - smoothstep01(0.55f, 1.15f, d);
+        float luma = smoothstep01(0.09f, 0.15f, y) * (1.f - smoothstep01(0.90f, 0.98f, y));
+        return chroma * luma;
     }
 
+    // 人像虚化 v2
+    // 老版本两个毛病：肤色是 0/1 硬掩膜，脸边上一圈台阶；采样只取八个环点做等权平均，
+    // 明暗两侧的点被一视同仁混进来，发丝、眼镜框这类细结构先被撕开再被抹平（块状）。
+    // 现在：软肤色 + 细节保护 + 引导滤波精化权重 + 亮度近邻加权采样。
+    // 内存：全在做半分辨率上，13MP 时峰值约 60 MB（旧版 9 点全幅采样只要 26 MB，
+    // 但这里如果按全幅开浮点缓冲会直接 300 MB，低端机必 OOM）。
     bool bokeh_apply(uint8_t *rgba, int w, int h, float strength) {
         std::lock_guard<std::mutex> lock(gLock);
         if (!rgba || strength <= 0.001f || w < 32 || h < 32) return false;
         const float k = strength > 1.f ? 1.f : strength;
-        int R = (int) std::lround((double) std::min(w, h) * (0.002 + 0.009 * k));
-        if (R < 2) R = 2;
-        const int Rd = (int) std::lround(R * 0.7);
+        int R = (int) std::lround((double) std::min(w, h) * (0.0025 + 0.011 * k));
+        if (R < 3) R = 3;
+        int Rd = (int) std::lround(R * 0.62);
+        if (Rd < 2) Rd = 2;
 
         std::vector<uint8_t> src((size_t) w * h * 4);
         std::memcpy(src.data(), rgba, src.size());
 
+        // 权重图放 1/4 分辨率：13MP 时半幅浮点阵一开九份就 117 MB，
+        // 低端机（4 GB）上跟成片缓冲撞一起容易崩。1/4 幅是 29 MB，
+        // 反正这层要过引导滤波再双线性放大，肉眼看不出块。
+        const int S = 4;
+        const int hw = std::max(8, w / S), hh = std::max(8, h / S);
+        std::vector<float> a((size_t) hw * hh), g((size_t) hw * hh), base;
+        for (int y = 0; y < hh; ++y) {
+            for (int x = 0; x < hw; ++x) {
+                const int sx = std::min(w - 1, x * S), sy = std::min(h - 1, y * S);
+                const uint8_t *p = src.data() + ((size_t) sy * w + sx) * 4;
+                g[(size_t) y * hw + x] =
+                        (0.299f * p[0] + 0.587f * p[1] + 0.114f * p[2]) * (1.f / 255.f);
+            }
+        }
+        // 细节图：|亮度 − 大核低频|，发丝、边缘、字这类细结构给一个"别糊我"的保护权重
+        const int rHalf = std::max(2, R / S);
+        box_mean_1(g, hw, hh, rHalf, base);
+        for (size_t i = 0; i < a.size(); ++i) {
+            const float det = std::fabs(g[i] - base[i]);
+            const float protect = 0.85f * smoothstep01(0.045f, 0.130f, det);
+            // 肤色概率只有 RGB 可用，回到原图上取一次（每两像素取一次，够）
+            const size_t sx = std::min((size_t) w - 1, (i % hw) * S);
+            const size_t sy = std::min((size_t) h - 1, (i / hw) * S);
+            const uint8_t *p = src.data() + (sy * w + sx) * 4;
+            const float sp = skin_prob(p[0] / 255.f, p[1] / 255.f, p[2] / 255.f);
+            const float keep = sp > protect ? sp : protect;
+            a[i] = k * (1.f - keep);
+        }
+        std::vector<float>().swap(base);
+
+        // 引导滤波精化（r=4, eps=0.0025）：平坦处权重被抹匀，刀切边跟着亮度边走。
+        // 中间结果用完就换出，13MP 下不能让十个半幅浮点数组同时在世。
+        {
+            const int r = 3;
+            const float eps = 0.0025f;
+            std::vector<float> mI, mP, mII, mIP;
+            box_mean_1(g, hw, hh, r, mI);
+            box_mean_1(a, hw, hh, r, mP);
+            std::vector<float> tmp((size_t) hw * hh);
+            for (size_t i = 0; i < tmp.size(); ++i) tmp[i] = g[i] * g[i];
+            box_mean_1(tmp, hw, hh, r, mII);
+            for (size_t i = 0; i < tmp.size(); ++i) tmp[i] = g[i] * a[i];
+            box_mean_1(tmp, hw, hh, r, mIP);
+            std::vector<float>().swap(tmp);
+            std::vector<float> va((size_t) hw * hh), vb((size_t) hw * hh);
+            for (size_t i = 0; i < va.size(); ++i) {
+                const float var = mII[i] - mI[i] * mI[i];
+                const float cov = mIP[i] - mI[i] * mP[i];
+                va[i] = cov / (var + eps);
+                vb[i] = mP[i] - va[i] * mI[i];
+            }
+            std::vector<float>().swap(mII);
+            std::vector<float>().swap(mIP);
+            std::vector<float>().swap(mP);
+            std::vector<float> mA, mB;
+            box_mean_1(va, hw, hh, r, mA);
+            box_mean_1(vb, hw, hh, r, mB);
+            std::vector<float>().swap(va);
+            std::vector<float>().swap(vb);
+            for (size_t i = 0; i < a.size(); ++i) {
+                float v = mA[i] * g[i] + mB[i];
+                a[i] = v < 0.f ? 0.f : (v > k ? k : v);
+            }
+            std::vector<float>().swap(mA);
+            std::vector<float>().swap(mB);
+            std::vector<float>().swap(mI);
+        }
+        std::vector<float>().swap(g);
+
+        auto alpha_at = [&](int x, int y) -> float {
+            const float inv_s = 1.f / (float) S;
+            const float fx = (x + 0.5f) * inv_s - 0.5f, fy = (y + 0.5f) * inv_s - 0.5f;
+            int x0 = (int) std::floor(fx), y0 = (int) std::floor(fy);
+            const float tx = fx - x0, ty = fy - y0;
+            if (x0 < 0) x0 = 0;
+            if (y0 < 0) y0 = 0;
+            const int x1 = std::min(hw - 1, x0 + 1), y1 = std::min(hh - 1, y0 + 1);
+            const float a00 = a[(size_t) y0 * hw + x0], a10 = a[(size_t) y0 * hw + x1];
+            const float a01 = a[(size_t) y1 * hw + x0], a11 = a[(size_t) y1 * hw + x1];
+            return (a00 * (1 - tx) + a10 * tx) * (1 - ty) + (a01 * (1 - tx) + a11 * tx) * ty;
+        };
+
         for (int y = 0; y < h; ++y) {
-            const int y0 = std::max(0, y - R), y1 = std::min(h - 1, y + R);
-            const int yd0 = std::max(0, y - Rd), yd1 = std::min(h - 1, y + Rd);
             uint8_t *orow = rgba + (size_t) y * w * 4;
+            const int yc0 = std::max(0, y - R), yc1 = std::min(h - 1, y + R);
+            const int yd0 = std::max(0, y - Rd), yd1 = std::min(h - 1, y + Rd);
             for (int x = 0; x < w; ++x) {
+                const float mw = alpha_at(x, y);
+                if (mw <= 0.004f) continue;
                 const uint8_t *p = src.data() + ((size_t) y * w + x) * 4;
-                const float m = skin_mask_rgb(p[0] / 255.f, p[1] / 255.f, p[2] / 255.f);
-                const float mixw = (1.f - m) * k;
-                if (mixw <= 0.002f) continue;
-                const int x0 = std::max(0, x - R), x1 = std::min(w - 1, x + R);
-                const int xd0 = std::max(0, x - Rd), xd1 = std::min(w - 1, x + Rd);
-                const uint8_t *a = src.data() + ((size_t) y * w + x0) * 4;
-                const uint8_t *b2 = src.data() + ((size_t) y * w + x1) * 4;
-                const uint8_t *c = src.data() + ((size_t) y0 * w + x) * 4;
-                const uint8_t *d = src.data() + ((size_t) y1 * w + x) * 4;
-                const uint8_t *e = src.data() + ((size_t) yd0 * w + xd1) * 4;
-                const uint8_t *f = src.data() + ((size_t) yd0 * w + xd0) * 4;
-                const uint8_t *g = src.data() + ((size_t) yd1 * w + xd1) * 4;
-                const uint8_t *hh = src.data() + ((size_t) yd1 * w + xd0) * 4;
-                const float inv = 1.f / 9.f;
-                const float br = (a[0] + b2[0] + c[0] + d[0] + e[0] + f[0] + g[0] + hh[0] + p[0]) * inv;
-                const float bg = (a[1] + b2[1] + c[1] + d[1] + e[1] + f[1] + g[1] + hh[1] + p[1]) * inv;
-                const float bb = (a[2] + b2[2] + c[2] + d[2] + e[2] + f[2] + g[2] + hh[2] + p[2]) * inv;
-                const float mw = mixw > 0.92f ? 0.92f : mixw;
-                orow[x * 4 + 0] = (uint8_t) (p[0] + (br - p[0]) * mw);
-                orow[x * 4 + 1] = (uint8_t) (p[1] + (bg - p[1]) * mw);
-                orow[x * 4 + 2] = (uint8_t) (p[2] + (bb - p[2]) * mw);
+                const float yl = (0.299f * p[0] + 0.587f * p[1] + 0.114f * p[2]) * (1.f / 255.f);
+                float ar = 0, ag = 0, ab = 0, aw = 0;
+                // 两环十二点：近环权重高一点，模糊盘更圆，斜边不留星芒
+                for (int ring = 0; ring < 2; ++ring) {
+                    const int rr = ring == 0 ? Rd : R;
+                    const float rw = ring == 0 ? 1.35f : 1.f;
+                    for (int t = 0; t < 6; ++t) {
+                        const float ang = (float) t * 1.04719755f + (ring ? 0.5236f : 0.f);
+                        int sx = x + (int) std::lround(std::cos(ang) * rr);
+                        int sy = y + (int) std::lround(std::sin(ang) * rr);
+                        if (sx < 0) sx = 0; else if (sx >= w) sx = w - 1;
+                        if (sy < 0) sy = 0; else if (sy >= h) sy = h - 1;
+                        const uint8_t *q = src.data() + ((size_t) sy * w + sx) * 4;
+                        const float d = std::fabs(
+                                (0.299f * q[0] + 0.587f * q[1] + 0.114f * q[2]) * (1.f / 255.f) - yl);
+                        const float wgt = rw / (1.f + 14.f * d);
+                        ar += q[0] * wgt; ag += q[1] * wgt; ab += q[2] * wgt; aw += wgt;
+                    }
+                }
+                const uint8_t *qs[4] = {
+                        src.data() + ((size_t) y * w + std::max(0, x - R)) * 4,
+                        src.data() + ((size_t) y * w + std::min(w - 1, x + R)) * 4,
+                        src.data() + ((size_t) yc0 * w + x) * 4,
+                        src.data() + ((size_t) yc1 * w + x) * 4
+                };
+                for (int i = 0; i < 4; ++i) {
+                    const float d = std::fabs(
+                            (0.299f * qs[i][0] + 0.587f * qs[i][1] + 0.114f * qs[i][2]) * (1.f / 255.f) - yl);
+                    const float wgt = 0.55f / (1.f + 14.f * d);
+                    ar += qs[i][0] * wgt; ag += qs[i][1] * wgt; ab += qs[i][2] * wgt; aw += wgt;
+                }
+                ar += p[0] * 1.6f; ag += p[1] * 1.6f; ab += p[2] * 1.6f; aw += 1.6f;
+                if (aw <= 0.0001f) continue;
+                const float inv = 1.f / aw;
+                orow[x * 4 + 0] = (uint8_t) (p[0] + (ar * inv - p[0]) * mw);
+                orow[x * 4 + 1] = (uint8_t) (p[1] + (ag * inv - p[1]) * mw);
+                orow[x * 4 + 2] = (uint8_t) (p[2] + (ab * inv - p[2]) * mw);
             }
         }
         return true;

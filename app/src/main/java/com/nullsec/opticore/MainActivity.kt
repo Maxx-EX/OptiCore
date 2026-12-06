@@ -52,6 +52,7 @@ import com.nullsec.opticore.core.ApkProvider
 import com.nullsec.opticore.gl.PreviewView
 import com.nullsec.opticore.ui.AboutView
 import com.nullsec.opticore.ui.ArcSliderView
+import com.nullsec.opticore.ui.LineSlider
 import com.nullsec.opticore.ui.Look
 import com.nullsec.opticore.ui.HistogramView
 import com.nullsec.opticore.ui.VideoPlayerView
@@ -1048,7 +1049,7 @@ class MainActivity : Activity() {
      */
     private fun rebuildPanel() {
         val y = panelScroll.scrollY
-        rebuildPanel()
+        buildPanel()
         panelScroll.post { panelScroll.scrollTo(0, y) }
     }
 
@@ -1073,31 +1074,46 @@ class MainActivity : Activity() {
         })
 
         panel.addView(sectionTitle("美颜"))
-        panel.addView(choiceRow(
-            listOf("关", "20%", "40%", "60%", "80%", "100%"),
-            when {
-                beauty < 0.1f -> 0
-                beauty < 0.3f -> 1
-                beauty < 0.5f -> 2
-                beauty < 0.7f -> 3
-                beauty < 0.9f -> 4
-                else -> 5
-            }
-        ) { i ->
-            beauty = when (i) {
-                0 -> 0f
-                1 -> 0.2f
-                2 -> 0.4f
-                3 -> 0.6f
-                4 -> 0.8f
-                else -> 1f
-            }
-            beautyChip.text = "美化 " + Math.round(beauty * 100) + "%"
-            paintToggle(beautyChip, beauty > 0.05f)
-            applyLook()
-            refreshStatus()
-            toast(if (beauty < 0.05f) "美颜已关闭" else "美颜：" + Math.round(beauty * 100) + "%")
+        // 档位换成滑杆：0–100 连续调，松手才落盘。拖动时只更新预览，
+        // 不然每动一格就 refreshStatus，状态行会跳。
+        val beautyPct = TextView(this).apply {
+            text = if (beauty < 0.005f) "关" else Math.round(beauty * 100).toString() + "%"
+            setTextColor(if (beauty < 0.005f) Look.p.textSoft else Look.p.accent)
+            textSize = 12f
+            gravity = android.view.Gravity.END
+            minWidth = dp(44)
+        }
+        val bRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding(dp(16), 0, dp(16), 0)
+        }
+        bRow.addView(TextView(this).apply {
+            text = "强度"
+            setTextColor(Look.p.text)
+            textSize = 13f
         })
+        val bSlide = LineSlider(this).apply {
+            min = 0f
+            max = 1f
+            value = beauty
+            refreshColors()
+            onMove = { v ->
+                beauty = v.coerceIn(0f, 1f)
+                beautyPct.text = if (beauty < 0.005f) "关" else Math.round(beauty * 100).toString() + "%"
+                beautyPct.setTextColor(if (beauty < 0.005f) Look.p.textSoft else Look.p.accent)
+                beautyChip.text = "美化 " + Math.round(beauty * 100) + "%"
+                paintToggle(beautyChip, beauty > 0.05f)
+                applyLook()
+            }
+            onCommit = {
+                refreshStatus()
+                toast(if (beauty < 0.005f) "美颜已关闭" else "美颜：" + Math.round(beauty * 100) + "%")
+            }
+        }
+        bRow.addView(bSlide, LinearLayout.LayoutParams(0, dp(34), 1f))
+        bRow.addView(beautyPct)
+        panel.addView(bRow)
 
         panel.addView(sectionTitle("滤镜"))
         val flRow = row()
