@@ -611,15 +611,23 @@ void main(){
     float beautyDelta = 0.0;
     float skin = 0.0;
     if (uBeauty > 0.001) {
-        vec2 e = uTexel * 1.7;
         float yr = luma(c);
-        float yn = (luma(texture(uTex, uv + vec2(e.x, 0.0)).rgb)
+        // 细层跨一步，压毛孔级的中频
+        vec2 e = uTexel * 1.7;
+        float yf = (luma(texture(uTex, uv + vec2(e.x, 0.0)).rgb)
                   + luma(texture(uTex, uv - vec2(e.x, 0.0)).rgb)
                   + luma(texture(uTex, uv + vec2(0.0, e.y)).rgb)
                   + luma(texture(uTex, uv - vec2(0.0, e.y)).rgb)) * 0.25 * uExposure;
-        float d = abs(yr - yn);
-        float flatness = 1.0 - smoothstep(0.018, 0.105, d);
-        beautyDelta = (yn - yr) * flatness * uBeauty;
+        // 粗层跨两倍多，压肤色块内部的不均匀
+        vec2 g = uTexel * 3.8;
+        float yg = (luma(texture(uTex, uv + vec2(g.x, 0.0)).rgb)
+                  + luma(texture(uTex, uv - vec2(g.x, 0.0)).rgb)
+                  + luma(texture(uTex, uv + vec2(0.0, g.y)).rgb)
+                  + luma(texture(uTex, uv - vec2(0.0, g.y)).rgb)) * 0.25 * uExposure;
+        // 落差大的是五官发丝，整段放行；只有小落差（皮肤）参与平均
+        float gf = 1.0 - smoothstep(0.018, 0.105, abs(yr - yf));
+        float gg = 1.0 - smoothstep(0.030, 0.160, abs(yr - yg));
+        beautyDelta = ((yf - yr) * gf * 0.62 + (yg - yr) * gg * 0.38) * uBeauty;
     }
 
     c = (c - 0.5) * (1.0 + uContrast) + 0.5;

@@ -116,6 +116,8 @@ class MainActivity : Activity() {
     private var photoRot = 0
     private var falseColor = false
     private var beauty = 0.4f
+    private var videoBeauty = 0.35f
+    private var video4k = false
     private var skinWarm = 0.35f
     private var softGlow = 0.2f
     private var vig = 0.18f
@@ -783,6 +785,23 @@ class MainActivity : Activity() {
         lookRow.addView(lookChip("浅色", false))
         panel.addView(lookRow)
 
+        panel.addView(sectionTitle("录像磨皮"))
+        val vbRow = row()
+        listOf(0f to "关", 0.3f to "低", 0.6f to "中", 1f to "高").forEach { pair ->
+            val cv = chip(pair.second) {
+                videoBeauty = pair.first
+                applyLook()
+                panel.removeAllViews()
+                buildPanel()
+                wrapPanelRows()
+                panel.requestLayout()
+                toast(if (pair.first < 0.05f) "录像磨皮已关闭" else "录像磨皮：" + pair.second)
+            }
+            paintToggle(cv, Math.abs(videoBeauty - pair.first) < 0.05f)
+            vbRow.addView(cv)
+        }
+        panel.addView(vbRow)
+
         panel.addView(sectionTitle("处理域"))
         val domainRow = row()
         domainRow.addView(toggle("RAW16", rawMode) { on -> toggleRaw(on) })
@@ -1114,7 +1133,6 @@ class MainActivity : Activity() {
         controller?.shadow = shadow
         // 取景也跑同一套色度抑制，取景与成片观感才一致；录像走同一着色器，自动带上
         preview.denoise = denoise
-        preview.denoise = denoise
         when (mode) {
             Mode.PORTRAIT -> {
                 preview.beauty = beauty
@@ -1127,6 +1145,20 @@ class MainActivity : Activity() {
                 preview.contrast = -0.02f
                 preview.temp = 0.02f + 0.03f * skinWarm
                 preview.clarity = 0.02f
+            }
+            Mode.VID -> {
+                // 录像磨皮走同一套 shader，压进去的视频自带这层，不用另做一条管线。
+                // 4K 一帧要渲染两个面，采样预算收一半，宁可轻一点也不要掉帧。
+                preview.beauty = if (video4k) videoBeauty * 0.55f else videoBeauty
+                preview.skinWarm = 0f
+                preview.softGlow = 0f
+                preview.vignette = 0f
+                preview.bokeh = 0f
+                controller?.bokeh = 0f
+                preview.saturation = stillSat
+                preview.contrast = stillCon
+                preview.temp = stillTemp
+                preview.clarity = 0f
             }
             else -> {
                 preview.beauty = 0f
@@ -1174,7 +1206,8 @@ class MainActivity : Activity() {
             ui.removeCallbacks(recTick)
             preview.detachRecorderSync()
             val f = c.stopRecording()
-            applyLook()      // 4K 录像时临时关掉的实时降噪要还回去
+            video4k = false
+            applyLook()      // 4K 录像时临时关掉的实时降噪与减半的磨皮都要还回去
             shutterBtn.recording = false
             shutterBtn.invalidate()
             timer.text = "00:00"
@@ -1196,7 +1229,9 @@ class MainActivity : Activity() {
         }
         val rs = c.currentRecordSize()
         // 4K 时同一帧要渲染预览 + 录像两个面，四邻域采样在 G57 上会吃掉太多帧时间
-        if (rs.width >= 3000) preview.denoise = 0f
+        video4k = rs.width >= 3000
+        if (video4k) preview.denoise = 0f
+        applyLook()
         preview.attachRecorder(surf, rs.width, rs.height) { ok ->
             if (!ok) {
                 toast("滤镜通道建立失败，本次不录像")
