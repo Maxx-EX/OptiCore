@@ -681,9 +681,14 @@ class CameraController(private val ctx: Context) {
         var stackOk = true
         var firstFrame: Frame? = null      // 堆栈分配失败时的降级用帧
         var left = n
+        var got = 0                        // 真正进了累加器的帧数
+        var failures = 0                   // 取帧/累加失败的次数：坏了不占名额，但要封顶
+        var finished = false
         runCatching {
             r.setOnImageAvailableListener({ ir ->
+                if (finished) { ir.acquireNextImage()?.close(); return@setOnImageAvailableListener }
                 val img = runCatching { ir.acquireNextImage() }.getOrNull()
+                var added = false
                 if (img != null) {
                     val f = copyFrame(img)
                     img.close()
@@ -694,52 +699,65 @@ class CameraController(private val ctx: Context) {
                             // 而不是让 native 分配失败把进程带走。
                             stackOk = runCatching { Native.stackBegin(f.w, f.h) }.getOrDefault(false)
                             started = true
-                            if (!stackOk) firstFrame = f
+                            if (!stackOk) {
+                                // 分配失败：这一帧就够了，不必再等后面三帧白跑
+                                firstFrame = f
+                                left = 0
+                            }
                             // 大图少堆几帧：13MP 上 4 帧的降噪已经到位，8 帧只是多花三倍时间
                             if (f.w * f.h > 10_000_000 && left > 4) left = 4
                         }
                         if (stackOk) {
-                            runCatching {
+                            added = runCatching {
                                 Native.stackAdd(f.y, f.u, f.v, f.w, f.h, f.yStride, f.uStride, f.uPixel)
-                            }.onFailure { onFail("堆栈累加失败：${it.message}") }
+                            }.isSuccess
                         }
                     }
                 }
-                left--
+                if (stackOk) {
+                    // 坏的帧不占名额：以前无论加没加上都 left--，丢两帧就等于只堆了 2 帧，
+                    // 降噪效果打折却没有任何提示。现在按"真进了几帧"计数，
+                    // 连续坏 3 次才放弃，避免设一个永远等不到的帧。
+                    if (added) got++ else failures++
+                    if (failures > 3) left = 0 else if (left > 1) left--
+                    if (left <= 1) left = 0
+                }
                 if (left > 0) {
                     // 串行下发：一次性排 8 个请求会超过 HAL 的管线深度，后面的帧直接丢
                     val req = safeBuild(CameraDevice.TEMPLATE_STILL_CAPTURE, true)
                     if (req != null) runCatching { s.capture(req, resultCb, handler) }
+                    return@setOnImageAvailableListener
                 }
-                if (left <= 0) {
-                    ir.setOnImageAvailableListener(null, null)
-                    io.execute {
-                        try {
-                            if (!started) { onFail("未取到帧"); return@execute }
-                            val out = directBuffer(accW * accH * 4)
-                            if (!stackOk) {
-                                // 降级：只处理第一帧，功能不残缺，只是少一点降噪
-                                val f0 = firstFrame
-                                if (f0 == null) { onFail("内存不足且无可用帧"); return@execute }
-                                val ok1 = Native.processYuv(
-                                    f0.y, f0.u, f0.v, f0.w, f0.h, f0.yStride, f0.uStride, f0.uPixel,
-                                    out, neutralGains, neutralCcm, evScale, contrast, saturation,
-                                    temp, tint, sharpen, denoise, lastIso.toFloat(), shadow, haze, lut, wantDng
-                                )
-                                if (!ok1) { onFail("单帧处理失败"); return@execute }
-                                saveRgba(out, f0.w, f0.h, wantDng, ccm, gains, onDone, onFail)
-                                return@execute
-                            }
-                            // YUV 堆栈同样是 ISP 成品帧，颜色校正用中性值，避免二次白平衡
-                            val ok = Native.stackFinish(
-                                out, neutralGains, neutralCcm, evScale, contrast, saturation, temp, tint,
-                                sharpen, denoise, lastIso.toFloat(), shadow, haze, lut, wantDng
+                if (finished) return@setOnImageAvailableListener
+                finished = true
+                ir.setOnImageAvailableListener(null, null)
+                io.execute {
+                    try {
+                        if (!started) { onFail("未取到帧"); return@execute }
+                        val out = directBuffer(accW * accH * 4)
+                        if (!stackOk) {
+                            // 降级：只处理第一帧，功能不残缺，只是少一点降噪
+                            val f0 = firstFrame
+                            if (f0 == null) { onFail("内存不足且无可用帧"); return@execute }
+                            val ok1 = Native.processYuv(
+                                f0.y, f0.u, f0.v, f0.w, f0.h, f0.yStride, f0.uStride, f0.uPixel,
+                                out, neutralGains, neutralCcm, evScale, contrast, saturation,
+                                temp, tint, sharpen, denoise, lastIso.toFloat(), shadow, haze, lut, wantDng
                             )
-                            if (!ok) { onFail("堆栈失败"); return@execute }
-                            saveRgba(out, accW, accH, wantDng, ccm, gains, onDone, onFail)
-                        } catch (t: Throwable) {
-                            onFail("堆栈异常：${t.message}")
+                            if (!ok1) { onFail("单帧处理失败"); return@execute }
+                            saveRgba(out, f0.w, f0.h, wantDng, ccm, gains, onDone, onFail)
+                            return@execute
                         }
+                        if (got <= 0) { onFail("一帧都没取到"); return@execute }
+                        // YUV 堆栈同样是 ISP 成品帧，颜色校正用中性值，避免二次白平衡
+                        val ok = Native.stackFinish(
+                            out, neutralGains, neutralCcm, evScale, contrast, saturation, temp, tint,
+                            sharpen, denoise, lastIso.toFloat(), shadow, haze, lut, wantDng
+                        )
+                        if (!ok) { onFail("堆栈失败"); return@execute }
+                        saveRgba(out, accW, accH, wantDng, ccm, gains, onDone, onFail)
+                    } catch (t: Throwable) {
+                        onFail("堆栈异常：${t.message}")
                     }
                 }
             }, handler)

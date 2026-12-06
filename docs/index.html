@@ -244,7 +244,7 @@ footer{border-top:1px solid var(--line);padding:44px 0 60px}
       OpenGL ES 3.1 负责每一帧的颜色——没有套壳，没有第三方滤镜库。
     </p>
     <div class="cta reveal">
-      <a class="btn btn-p" href="#download">下载 APK <small>v1.34.0</small></a>
+      <a class="btn btn-p" href="#download">下载 APK <small>v1.34.1</small></a>
       <a class="btn btn-g" href="https://github.com/Maxx-EX/OptiCore" target="_blank" rel="noopener">查看源码</a>
     </div>
 
@@ -421,11 +421,11 @@ footer{border-top:1px solid var(--line);padding:44px 0 60px}
     <p class="sub reveal">debug 签名，可直接侧载。首次启动需要相机与麦克风权限，拒绝麦克风只影响录像声音。</p>
 
     <div class="dlbox reveal">
-      <h3>OptiCore 1.34.0</h3>
+      <h3>OptiCore 1.34.1</h3>
       <div class="meta">APK · 3.3 MB · arm64-v8a + armeabi-v7a · 2026-12-06</div>
       <div class="dlrow">
-        <a class="btn btn-p" href="https://aka.doubaocdn.com/s/TQ5HzW7LoZ">下载 APK</a>
-        <a class="btn btn-g" href="https://aka.doubaocdn.com/s/63TDkElt5w">源码包</a>
+        <a class="btn btn-p" href="https://aka.doubaocdn.com/s/9Tx2F6eM22">下载 APK</a>
+        <a class="btn btn-g" href="https://aka.doubaocdn.com/s/JaY2ZYwOCw">源码包</a>
         <a class="btn btn-g" href="OptiCore-公式手册-1.34.pdf">公式手册 PDF</a>
         <a class="btn btn-g" href="https://github.com/Maxx-EX/OptiCore" target="_blank" rel="noopener">GitHub</a>
       </div>
@@ -443,6 +443,10 @@ footer{border-top:1px solid var(--line);padding:44px 0 60px}
     <h2 class="reveal">更新日志</h2>
     <div class="timeline reveal">
       <div class="ver">
+          <div class="vh"><span class="v">1.34.1</span><span class="d">2026-12-07</span></div>
+          <ul><li>堆栈帧数按真实累加计数，坏帧不再冒充已堆的帧</li><li>分配失败第一帧即出片，少等三帧</li><li>半分辨率亮度降噪实测更慢，回退（成本在搬运不在滤波）</li><li>公式手册第 18 章：被否掉的优化与一次真越界</li></ul>
+        </div>
+        <div class="ver">
         <div class="vh"><span class="v">1.34.0</span><span class="d">2026-12-06</span></div>
         <ul>
           <li>色度颗粒改到半分辨率处理：R-G / B-G 的 σ 从 9.2 / 11.0 降到 0.97 / 1.10</li>

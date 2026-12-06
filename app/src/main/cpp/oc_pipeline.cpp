@@ -7,6 +7,7 @@
 
 #include <cmath>
 #include <cstring>
+#include <chrono>
 #include <cstdlib>
 #include <mutex>
 #include <vector>
@@ -1403,6 +1404,14 @@ namespace oc {
 
     static void run_tail(uint16_t *linear, int w, int h, const OcTail &tp,
                          uint8_t *rgba) {
+#ifdef OC_TIME_STAGES
+        auto now = []{ return (double) std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count() / 1000.0; };
+        double t0 = now(), tPrev = t0;
+#define STAGE(name) do { double t = now(); fprintf(stderr, "%-22s %.0f ms\n", name, t - tPrev); tPrev = t; } while (0)
+#else
+#define STAGE(name) do {} while (0)
+#endif
         // 夜间两步放在最前面：先把面纱扣掉、再把暗部颗粒理顺，
         // 后面的去马赛克/降噪/锐化看到的都是干净一点的底片。
 #ifndef OC_NO_NIGHT
@@ -1492,6 +1501,7 @@ namespace oc {
             }
         }
         const float exA = ex * exK;
+        STAGE("veil+nr+anchor");
 
         std::vector<float> base;
         int bw = 0, bh = 0;
@@ -1960,6 +1970,7 @@ namespace oc {
             }
         }
 
+        STAGE("color+tonemap+8bit");
         // ---------------------------------------------------------- 紫边抑制
         // 高反差边缘（窗框对着亮天空、路灯对着夜）常有一圈紫/品红晕：
         // 镜头色差让 R、B 的成像尺寸和 G 略有不同，去马赛克又把边缘判错。
@@ -2062,9 +2073,6 @@ namespace oc {
                 const long long npx = (long long) w * h;
                 const bool twice = sigEps > 0.020f && r >= 4 && npx <= 8000000LL;
                 const float blend = clampf(tp.denoise, 0.f, 1.f) * 0.92f;
-#ifdef OC_DEBUG_NOISE
-                fprintf(stderr, "[gdnr] r=%d eps=%.5f blend=%.2f lumaN=%zu\n", r, eps, blend, luma.size());
-#endif
                 for (int pass2 = 0; pass2 < (twice ? 2 : 1); ++pass2) {
                 for (int y = 0; y < h; ++y) {
                     uint8_t *drow = rgba + (size_t) y * w * 4;
@@ -2121,6 +2129,7 @@ namespace oc {
                 estimate_noise(sigN, sigE, sigR);
             }
 
+            STAGE("luma-nr+despeckle");
             // 色度颗粒：亮度颗粒再重也只是"脏"，彩色颗粒是"花"，夜里最刺眼。
             // 只在亮度平坦处抹 R-G / B-G，亮度一像素不动，所以纹理不会被糊；
             // 权重由亮度梯度给，跃到一条边上就自动收手，真实色边不会被抹平。
@@ -2174,6 +2183,7 @@ namespace oc {
             }
         }
 
+        STAGE("chroma-nr");
         // luma 只在锐化>0 时才分配（省 13MP×4B 的内存）。这一段以前无条件执行，
         // 把锐化滑到 0 再按快门，就是空指针读 —— 加一道门。
         if (!luma.empty()) {
