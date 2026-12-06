@@ -58,6 +58,13 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
     @Volatile var beauty = 0f
     @Volatile var sharp = 0f
     @Volatile var haze = 0f
+
+    /**
+     * 取景画幅（宽/高）。0 = 铺满整屏。
+     * 传 9:16 这类值时，GL 只在屏幕中间那块矩形里出画面，两侧留黑边，
+     * 取景框看到的就是成片会裁出来的那一块。
+     */
+    @Volatile var frameAspect = 0f
     /** 人像：肤色暖度 −1..1 */
     @Volatile var skinWarm = 0f
     /** 人像：高光柔光 0..1 */
@@ -383,7 +390,7 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
             runCatching { st.updateTexImage() }
             st.getTransformMatrix(texMatrix)
 
-            drawScene(0, width, height)
+            drawScene(0, width, height, if (frameAspect > 0.01f) frameAspect else 0f)
             teeFrame(st)
 
             val now = System.currentTimeMillis()
@@ -439,12 +446,30 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
             return if (n == 0) 0f else hit.toFloat() / n
         }
 
-        private fun drawScene(target: Int, w: Int, h: Int) {
+        private fun drawScene(target: Int, w: Int, h: Int, aspect: Float = 0f) {
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, target)
             GLES30.glViewport(0, 0, w, h)
             GLES30.glClearColor(0.04f, 0.04f, 0.04f, 1f)
             GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
             if (program == 0) return
+
+            // 画幅裁剪：把渲染限制在中间那块矩形里，其余区域保持清屏色。
+            // 注意 uvScale 必须用这块矩形的宽高比来算，否则画面会被拉伸。
+            var vx = 0
+            var vy = 0
+            var vw = w
+            var vh = h
+            if (aspect > 0.01f) {
+                val wAspect = w.toFloat() / h.toFloat()
+                if (wAspect > aspect) {
+                    vw = (h * aspect).toInt().coerceAtLeast(1)
+                    vx = (w - vw) / 2
+                } else {
+                    vh = (w / aspect).toInt().coerceAtLeast(1)
+                    vy = (h - vh) / 2
+                }
+                GLES30.glViewport(vx, vy, vw, vh)
+            }
 
             GLES30.glUseProgram(program)
 
@@ -493,7 +518,7 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
             val swapped = hintRotated != (rot == 90 || rot == 270)
             val tw = if (swapped) size.height else size.width
             val th = if (swapped) size.width else size.height
-            val viewAspect = w.toFloat() / h.toFloat()
+            val viewAspect = vw.toFloat() / vh.toFloat()
             val texAspect = tw.toFloat() / th.toFloat()
             val k = if (texAspect > viewAspect) viewAspect / texAspect else texAspect / viewAspect
             val z = zoom.coerceIn(1f, 12f)

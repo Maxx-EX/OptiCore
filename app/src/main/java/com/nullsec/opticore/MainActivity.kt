@@ -97,6 +97,8 @@ class MainActivity : Activity() {
     private lateinit var autoChip: TextView
     private lateinit var timerChip: TextView
     private lateinit var zoomRow: LinearLayout
+    private lateinit var zoomBadge: TextView
+    private val zoomHide = Runnable { zoomBadge.visibility = View.GONE }
     private val zoomChips = ArrayList<TextView>()
     private lateinit var deck: LinearLayout
     private lateinit var panelScroll: ScrollView
@@ -161,6 +163,12 @@ class MainActivity : Activity() {
     private lateinit var thumb: ImageView
     private lateinit var countOverlay: TextView
     private var zoom = 1f
+
+    /**
+     * 画幅：0 自适应（竖屏 9:16 / 横屏 16:9）、1 9:16、2 16:9、3 4:3、4 1:1。
+     * 取景器按这个比例裁一块画出来，成片也照同一块裁。
+     */
+    private var aspectMode = 0
     private var timerSec = 0
     private var lastMediaUri: Uri? = null
     private var lastMediaIsVideo = false
@@ -474,6 +482,23 @@ class MainActivity : Activity() {
         timerChip = chip("\u23F1 0s") { cycleTimer() }
         zoomRow.addView(timerChip)
         deck.addView(zoomRow, LinearLayout.LayoutParams(-1, -2))
+
+        // 捏合调倍率时，屏幕上方实时显示当前倍数；松手 0.8s 后自动淡出
+        zoomBadge = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 22f
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                cornerRadius = dp(18).toFloat()
+                setColor(0xB3000000.toInt())
+            }
+            setPadding(dp(16), dp(6), dp(16), dp(6))
+            visibility = View.GONE
+        }
+        root.addView(zoomBadge, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+            topMargin = dp(96)
+        })
 
         portraitRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -949,6 +974,9 @@ class MainActivity : Activity() {
         layoutDeck()
         if (show) panelScroll.bringToFront() else deck.bringToFront()
         if (panel.childCount == 0) buildPanel()
+        // 打开时永远从第一屏开始看：以前会停在上次滚到的位置，
+        // 看起来像"菜单被缩到下面去了"，找不到"收起面板"。
+        if (show) panelScroll.post { panelScroll.scrollTo(0, 0) }
     }
 
     /** 横屏抽屉打开时，托盘收到左边，别被抽屉盖住半截。 */
@@ -965,11 +993,63 @@ class MainActivity : Activity() {
         deck.layoutParams = lp
     }
 
+
+    /** 当前画幅（宽/高）。自适应时跟着屏幕方向走。 */
+    private fun targetAspect(): Float = when (aspectMode) {
+        1 -> 9f / 16f
+        2 -> 16f / 9f
+        3 -> if (compact) 4f / 3f else 3f / 4f
+        4 -> 1f
+        else -> if (compact) 16f / 9f else 9f / 16f
+    }
+
+    /** 把画幅套到取景器、引导层和成片裁切上。 */
+    private fun applyAspect() {
+        val a = targetAspect()
+        preview.frameAspect = a
+        controller?.stillAspect = a
+        root.post {
+            val w = root.width.toFloat()
+            val h = root.height.toFloat()
+            if (w <= 0f || h <= 0f) return@post
+            val vr = w / h
+            overlay.frameRect = if (vr > a) {
+                val bw = h * a
+                android.graphics.RectF((w - bw) / 2f, 0f, (w + bw) / 2f, h)
+            } else {
+                val bh = w / a
+                android.graphics.RectF(0f, (h - bh) / 2f, w, (h + bh) / 2f)
+            }
+            overlay.invalidate()
+        }
+        preview.requestRender()
+    }
+
+    private fun aspectLabel(): String = when (aspectMode) {
+        1 -> "9:16"
+        2 -> "16:9"
+        3 -> "4:3"
+        4 -> "1:1"
+        else -> if (compact) "16:9 自适应" else "9:16 自适应"
+    }
+
     private fun denoiseLabel(): String = when {
         denoise < 0.05f -> "降噪 关"
         denoise < 0.5f -> "降噪 低"
         denoise < 0.85f -> "降噪 中"
         else -> "降噪 高"
+    }
+
+
+    /**
+     * 重建设置面板。以前各处都是 removeAllViews + buildPanel 直接来一遍，
+     * ScrollView 会跟着内容重建跳到末尾，看起来就像"菜单缩到最下面去了"。
+     * 这里把滚动位置记下来，重建完再放回去。
+     */
+    private fun rebuildPanel() {
+        val y = panelScroll.scrollY
+        rebuildPanel()
+        panelScroll.post { panelScroll.scrollTo(0, y) }
     }
 
     private fun buildPanel() {
@@ -984,6 +1064,41 @@ class MainActivity : Activity() {
         lookRow.addView(lookChip("浅色", false))
         panel.addView(lookRow)
 
+        panel.addView(sectionTitle("画幅"))
+        panel.addView(choiceRow(listOf("自适应", "9:16", "16:9", "4:3", "1:1"), aspectMode) { i ->
+            aspectMode = i
+            applyAspect()
+            refreshStatus()
+            toast("画幅：" + aspectLabel())
+        })
+
+        panel.addView(sectionTitle("美颜"))
+        panel.addView(choiceRow(
+            listOf("关", "20%", "40%", "60%", "80%", "100%"),
+            when {
+                beauty < 0.1f -> 0
+                beauty < 0.3f -> 1
+                beauty < 0.5f -> 2
+                beauty < 0.7f -> 3
+                beauty < 0.9f -> 4
+                else -> 5
+            }
+        ) { i ->
+            beauty = when (i) {
+                0 -> 0f
+                1 -> 0.2f
+                2 -> 0.4f
+                3 -> 0.6f
+                4 -> 0.8f
+                else -> 1f
+            }
+            beautyChip.text = "美化 " + Math.round(beauty * 100) + "%"
+            paintToggle(beautyChip, beauty > 0.05f)
+            applyLook()
+            refreshStatus()
+            toast(if (beauty < 0.05f) "美颜已关闭" else "美颜：" + Math.round(beauty * 100) + "%")
+        })
+
         panel.addView(sectionTitle("滤镜"))
         val flRow = row()
         Presets.all.forEach { p ->
@@ -991,10 +1106,7 @@ class MainActivity : Activity() {
                 presetId = p.id
                 customLut = null
                 applyPreset()
-                panel.removeAllViews()
-                buildPanel()
-                wrapPanelRows()
-                panel.requestLayout()
+                rebuildPanel()
                 toast("滤镜：" + p.label)
             }
             paintToggle(cv, customLut == null && presetId == p.id)
@@ -1008,10 +1120,7 @@ class MainActivity : Activity() {
             val cv = chip(pair.second) {
                 haze = pair.first
                 applyLook()
-                panel.removeAllViews()
-                buildPanel()
-                wrapPanelRows()
-                panel.requestLayout()
+                rebuildPanel()
                 toast(if (pair.first < 0.01f) "雾天去雾已关闭" else "雾天去雾：" + pair.second + "（成片与取景同步）")
             }
             paintToggle(cv, Math.abs(haze - pair.first) < 0.02f)
@@ -1036,10 +1145,7 @@ class MainActivity : Activity() {
         listOf(0.35f to "轻", 0.70f to "中", 1.05f to "强").forEach { pair ->
             val cv = chip(pair.second) {
                 stillSharpen = pair.first
-                panel.removeAllViews()
-                buildPanel()
-                wrapPanelRows()
-                panel.requestLayout()
+                rebuildPanel()
                 toast("成片锐化：" + pair.second)
             }
             paintToggle(cv, Math.abs(stillSharpen - pair.first) < 0.02f)
@@ -1063,10 +1169,7 @@ class MainActivity : Activity() {
             val cv = chip(pair.second) {
                 videoBeauty = pair.first
                 applyLook()
-                panel.removeAllViews()
-                buildPanel()
-                wrapPanelRows()
-                panel.requestLayout()
+                rebuildPanel()
                 toast(if (pair.first < 0.05f) "录像磨皮已关闭" else "录像磨皮：" + pair.second)
             }
             paintToggle(cv, Math.abs(videoBeauty - pair.first) < 0.05f)
@@ -1081,18 +1184,12 @@ class MainActivity : Activity() {
             // 一条把管线结果封进 DNG。同时开等于让自己打架。
             if (on) wantDng = false
             toggleRaw(on)
-            panel.removeAllViews()
-            buildPanel()
-            wrapPanelRows()
-            panel.requestLayout()
+            rebuildPanel()
         })
         domainRow.addView(toggle("DNG 直出", wantDng) { on ->
             if (on && !rawMode) toggleRaw(true)
             wantDng = on
-            panel.removeAllViews()
-            buildPanel()
-            wrapPanelRows()
-            panel.requestLayout()
+            rebuildPanel()
         })
         domainRow.addView(toggle(denoiseLabel(), denoise > 0.001f) {
             denoise = when {
@@ -1102,10 +1199,7 @@ class MainActivity : Activity() {
                 else -> 0f
             }
             controller?.denoise = denoise
-            panel.removeAllViews()
-            buildPanel()
-            wrapPanelRows()
-            panel.requestLayout()
+            rebuildPanel()
             toast(if (denoise > 0.001f) "降噪：" + denoiseLabel().removePrefix("降噪 ") + "（按区域自适应）" else "降噪已关闭")
         })
         panel.addView(domainRow)
@@ -1125,10 +1219,7 @@ class MainActivity : Activity() {
                 shadow = v
                 applyLook()
                 if (v > 0.01f) toast("动态范围是成片算法，取景里不预演；低反差场景会自动收增益")
-                panel.removeAllViews()
-                buildPanel()
-                wrapPanelRows()
-                panel.requestLayout()
+                rebuildPanel()
             })
         }
         panel.addView(toneRow)
@@ -1160,10 +1251,7 @@ class MainActivity : Activity() {
             val c = controller ?: return@toggle
             c.hdr = !c.hdr
             if (c.hdr && frames < 3) frames = 3
-            panel.removeAllViews()
-            buildPanel()
-            wrapPanelRows()
-            panel.requestLayout()
+            rebuildPanel()
             toast(if (c.hdr) "HDR 包围：−1.5 / 0 / +1.5 EV 三帧融合" else "HDR 包围已关闭")
         }
         frameRow.addView(hdrBtn)
@@ -1497,7 +1585,9 @@ class MainActivity : Activity() {
                 preview.clarity = 0f
             }
             else -> {
-                preview.beauty = 0f
+                // 标准/专业也能用美颜：档位是手动的，用户点了就该生效，
+                // 只是不带人像模式那套暖调与暗角。
+                preview.beauty = beauty
                 preview.softGlow = 0f
                 preview.vignette = 0f
                 preview.bokeh = 0f
@@ -1593,9 +1683,40 @@ class MainActivity : Activity() {
 
     // ------------------------------------------------------------- 变焦 / 定时 / 相册
 
+    /**
+     * 档位跟着机器能力走：没到 2 倍就别摆 2×，最大档是多少就直接标多少。
+     * 以前固定写死 1/2/3，遇到只支持 4 倍数码变焦的机器，3× 那一格根本按不动。
+     */
     private fun cycZoomLevels(): List<Float> {
-        val m = caps?.maxZoom ?: 1f
-        return if (m < 1.2f) listOf(1f) else listOf(1f, 2f, m.coerceAtMost(5f)).distinct()
+        val m = (caps?.maxZoom ?: 1f).coerceAtLeast(1f)
+        val out = ArrayList<Float>()
+        out.add(1f)
+        if (m >= 1.9f) out.add(2f)
+        if (m >= 2.9f) out.add(3f)
+        if (m > 3.6f) out.add(m)
+        return out.distinct()
+    }
+
+    private fun rebuildZoomChips() {
+        zoomChips.clear()
+        zoomRow.removeAllViews()
+        cycZoomLevels().forEach { z ->
+            val v = chip(zoomLabel(z)) { setZoom(z) }
+            v.tag = z
+            zoomChips.add(v)
+            zoomRow.addView(v)
+        }
+        if (::timerChip.isInitialized) zoomRow.addView(timerChip)
+        paintZoom()
+    }
+
+    private fun showZoomBadge() {
+        val max = caps?.maxZoom ?: 1f
+        zoomBadge.text = if (zoom <= 1.02f) "1.0×  最大 " + zoomLabel(max)
+                         else String.format("%.1f×", zoom)
+        zoomBadge.visibility = View.VISIBLE
+        ui.removeCallbacks(zoomHide)
+        ui.postDelayed(zoomHide, 900)
     }
 
     private fun zoomLabel(z: Float): String =
@@ -1618,6 +1739,7 @@ class MainActivity : Activity() {
         controller?.applyZoom(z)
         preview.zoom = z
         paintZoom()
+        showZoomBadge()
     }
 
     private fun setZoom(z: Float) {
@@ -1660,7 +1782,7 @@ class MainActivity : Activity() {
             }
         } else {
             FrameLayout.LayoutParams(
-                -1, (resources.displayMetrics.heightPixels * 0.50f).toInt(), Gravity.BOTTOM
+                -1, (resources.displayMetrics.heightPixels * 0.56f).toInt(), Gravity.BOTTOM
             ).apply {
                 marginStart = dp(8)
                 marginEnd = dp(8)
@@ -1675,6 +1797,7 @@ class MainActivity : Activity() {
         layoutDeck()
         hist.visibility = if (mode == Mode.PRO && !compact) View.VISIBLE else View.GONE
         arc.visibility = if (mode == Mode.PRO && arcOpen && !compact) View.VISIBLE else View.GONE
+        applyAspect()
     }
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
@@ -1844,6 +1967,9 @@ class MainActivity : Activity() {
             override fun onCapabilities(c: Caps) {
                 caps = c
                 preview.mirror = c.lensLabel == "FRONT"
+                // 能力表到手后才能知道这台机器最大能数码变到几倍
+                rebuildZoomChips()
+                applyAspect()
                 iso = ((c.isoMin + c.isoMax) / 4).coerceAtLeast(c.isoMin)
                 shutterNs = (1_000_000_000L / 60).coerceIn(c.shutterMinNs, c.shutterMaxNs)
                 ui.post { refreshStatus() }

@@ -166,7 +166,19 @@ namespace oc {
             inv[7] = (m[1] * m[6] - m[0] * m[7]) * id;
             inv[8] = (m[0] * m[4] - m[1] * m[3]) * id;
         }
-        ifd.push_back(e_srational(50721, inv, 9));           // ColorMatrix1
+        // 如果这份线性数据是从 YUV 重建出来的（不是真 CFA），它本身已经是
+        // sRGB 显示域：这时候再塞相机矩阵，Lightroom 会把 sRGB 当"相机原生色"
+        // 再转一次，出来的片子跟 JPEG 差一大截。这种情形声明 sRGB 原色、白平衡归一。
+        if (img.fromYuv) {
+            static const float kSrgbToXyz[9] = {
+                0.4124564f, 0.3575761f, 0.1804375f,
+                0.2126729f, 0.7151522f, 0.0721750f,
+                0.0193339f, 0.1191920f, 0.9503041f
+            };
+            ifd.push_back(e_srational(50721, kSrgbToXyz, 9));    // ColorMatrix1
+        } else {
+            ifd.push_back(e_srational(50721, inv, 9));           // ColorMatrix1
+        }
         ifd.push_back(e_short(50778, {21}));                 // CalibrationIlluminant1 = D65
         ifd.push_back(e_rational(50728, img.asShotNeutral, 3)); // AsShotNeutral
         ifd.push_back(e_short(50717, {(uint16_t) img.whiteLevel})); // WhiteLevel

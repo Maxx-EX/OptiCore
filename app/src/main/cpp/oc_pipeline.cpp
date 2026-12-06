@@ -1427,7 +1427,7 @@ namespace oc {
     }
 
     // Fill the DNG cache from a 16-bit linear RGB buffer.
-    static void cache_linear(const uint16_t *src, int w, int h) {
+    static void cache_linear(const uint16_t *src, int w, int h, bool fromYuv = true) {
         std::lock_guard<std::mutex> lock(gLock);
         size_t n = (size_t) w * h * 3;
         if (!gLinear.data) gLinear.data = (uint16_t *) malloc(n * sizeof(uint16_t));
@@ -1435,6 +1435,7 @@ namespace oc {
             memcpy(gLinear.data, src, n * sizeof(uint16_t));
             gLinear.width = w;
             gLinear.height = h;
+            gLinear.fromYuv = fromYuv;
         }
     }
 
@@ -1489,7 +1490,7 @@ namespace oc {
         demosaic_ha(raw, w, h, rowStrideBytes / 2, cfa, black, white, lin.data());
         run_tail(lin.data(), w, h, tp, rgba);
         if (keepLinear) {
-            cache_linear(lin.data(), w, h);
+            cache_linear(lin.data(), w, h, false);
             std::lock_guard<std::mutex> lock(gLock);
             gLinear.whiteLevel = 65535;
         }
@@ -1570,9 +1571,25 @@ namespace oc {
         }
 
         // 粗到细的平移搜索：ref(x,y) ≈ cur(x+dx, y+dy)
+        // 某个整数位移下的平均绝对差，用来给亚像素做抛物线拟合
+        static long sad_at(const std::vector<uint8_t> &ref, const std::vector<uint8_t> &cur,
+                           int hw, int hh, int range, int dx, int dy) {
+            long sad = 0; int cnt = 0;
+            for (int y = range; y < hh - range; y += 2) {
+                const uint8_t *a = ref.data() + (size_t) y * hw;
+                const uint8_t *b = cur.data() + (size_t) (y + dy) * hw;
+                for (int x = range; x < hw - range; x += 2) {
+                    int v = (int) a[x] - (int) b[x + dx];
+                    sad += v < 0 ? -v : v;
+                    cnt++;
+                }
+            }
+            return cnt ? sad * 100 / cnt : -1;
+        }
+
         static void best_shift(const std::vector<uint8_t> &ref, const std::vector<uint8_t> &cur,
-                               int hw, int hh, int range, int &bx, int &by) {
-            bx = 0; by = 0;
+                               int hw, int hh, int range, float &bx, float &by) {
+            int ibx = 0, iby = 0;
             if (hw < range * 4 || hh < range * 4) return;
             long best = -1;
             const int coarse = 2;
@@ -1591,11 +1608,11 @@ namespace oc {
                     }
                     if (cnt == 0) continue;
                     long sc = sad * 100 / cnt;
-                    if (best < 0 || sc < best) { best = sc; bx = dx; by = dy; }
+                    if (best < 0 || sc < best) { best = sc; ibx = dx; iby = dy; }
                 }
             }
             // 在粗结果周围再走一遍 ±1
-            int cx = bx, cy = by;
+            int cx = ibx, cy = iby;
             for (int dy = cy - 1; dy <= cy + 1; ++dy) {
                 for (int dx = cx - 1; dx <= cx + 1; ++dx) {
                     if (dx < -range || dx > range || dy < -range || dy > range) continue;
@@ -1612,7 +1629,27 @@ namespace oc {
                     }
                     if (cnt == 0) continue;
                     long sc = sad * 100 / cnt;
-                    if (sc < best) { best = sc; bx = dx; by = dy; }
+                    if (sc < best) { best = sc; ibx = dx; iby = dy; }
+                }
+            }
+            // 整数对齐只能到 1 像素，手持抖动绝大多数落在半像素内，留着这半个像素
+            // 的残差，堆栈就会把细纹理糊成两层。对 SAD 曲面做抛物线插值补出小数位。
+            bx = (float) ibx; by = (float) iby;
+            const long s0 = sad_at(ref, cur, hw, hh, range, ibx, iby);
+            if (s0 > 0) {
+                if (ibx - 1 >= -range && ibx + 1 <= range) {
+                    const long sm = sad_at(ref, cur, hw, hh, range, ibx - 1, iby);
+                    const long sp = sad_at(ref, cur, hw, hh, range, ibx + 1, iby);
+                    const double den = (double) sm - 2.0 * s0 + (double) sp;
+                    if (sm > 0 && sp > 0 && den > 1e-6)
+                        bx += (float) clampf((float) (0.5 * ((double) sm - (double) sp) / den), -0.5f, 0.5f);
+                }
+                if (iby - 1 >= -range && iby + 1 <= range) {
+                    const long sm = sad_at(ref, cur, hw, hh, range, ibx, iby - 1);
+                    const long sp = sad_at(ref, cur, hw, hh, range, ibx, iby + 1);
+                    const double den = (double) sm - 2.0 * s0 + (double) sp;
+                    if (sm > 0 && sp > 0 && den > 1e-6)
+                        by += (float) clampf((float) (0.5 * ((double) sm - (double) sp) / den), -0.5f, 0.5f);
                 }
             }
         }
@@ -1825,7 +1862,7 @@ namespace oc {
         // 不带对齐的时域平均在手持连拍下只会把重影一起平均掉。
         std::vector<uint8_t> curLuma;
         int hw = 0, hh = 0;
-        int dx = 0, dy = 0;
+        float dx = 0.f, dy = 0.f;      // 全分辨率、带小数的位移
         quarter_luma(Y, w, h, yStride, curLuma, hw, hh);
         float sa = 0.f, sb = 0.f, stx = 0.f, sty = 0.f;
         bool useSim = false;
@@ -1836,7 +1873,7 @@ namespace oc {
                 gStack.hh = hh;
             } else {
                 best_shift(gStack.refLuma, curLuma, hw, hh, 4, dx, dy);
-                dx *= 4; dy *= 4;                 // 1/4 分辨率 → 全分辨率
+                dx *= 4.f; dy *= 4.f;                 // 1/4 分辨率 → 全分辨率
                 // 在平移结果之上估旋转与缩放；纯平移能覆盖时就不多付双线性的钱
                 Sim sim = estimate_sim(gStack.refLuma, curLuma, hw, hh);
                 if (sim.ok) {
@@ -1845,11 +1882,11 @@ namespace oc {
                     sb = sim.b;
                     stx = sim.tx * 4.f;
                     sty = sim.ty * 4.f;
-                    if (!useSim) { dx = (int) std::lround(stx); dy = (int) std::lround(sty); }
-                    else { dx = 0; dy = 0; }
+                    if (!useSim) { dx = stx; dy = sty; }
+                    else { dx = 0.f; dy = 0.f; }
                 }
-                gStack.lastDx = dx;
-                gStack.lastDy = dy;
+                gStack.lastDx = (int) std::lround(dx);
+                gStack.lastDy = (int) std::lround(dy);
             }
         }
 
@@ -1869,8 +1906,8 @@ namespace oc {
                         sx = (int) std::lround((1.f + sa) * px - sb * py + cxq + stx * 0.25f);
                         sy = (int) std::lround(sb * px + (1.f + sa) * py + cyq + sty * 0.25f);
                     } else {
-                        sx = x + (dx >> 2);
-                        sy = y + (dy >> 2);
+                        sx = (int) std::lround(x + dx * 0.25f);
+                        sy = (int) std::lround(y + dy * 0.25f);
                     }
                     if (sx < 0 || sx >= qw || sy < 0 || sy >= qh) continue;
                     int dv = (int) curLuma[(size_t) sy * qw + sx] - (int) gStack.refLuma[(size_t) y * qw + x];
@@ -1900,23 +1937,14 @@ namespace oc {
                     orow[x * 3 + 2] += srgb_decode(c[2]);
                 }
             } else {
-                int sy = y + dy;
-                if (sy < 0) sy = 0; else if (sy >= h) sy = h - 1;
-                const uint8_t *yrow = Y + (size_t) sy * yStride;
-                const uint8_t *urow = U + (size_t) (sy >> 1) * uvStride;
-                const uint8_t *vrow = V + (size_t) (sy >> 1) * uvStride;
+                const float fy = y + dy;
                 for (int x = 0; x < w; ++x) {
                     if (mrow && mrow[x >> 2]) continue;
-                    int sx = x + dx;
-                    if (sx < 0) sx = 0; else if (sx >= w) sx = w - 1;
-                    int ui = (sx >> 1) * uvPixelStride;
-                    int yy = yrow[sx];
-                    float R = clampf((yy - 16.f) * 1.164f + 1.793f * (vrow[ui] - 128.f), 0.f, 255.f) / 255.f;
-                    float G = clampf((yy - 16.f) * 1.164f - 0.213f * (urow[ui] - 128.f) - 0.533f * (vrow[ui] - 128.f), 0.f, 255.f) / 255.f;
-                    float B = clampf((yy - 16.f) * 1.164f + 2.112f * (urow[ui] - 128.f), 0.f, 255.f) / 255.f;
-                    orow[x * 3 + 0] += srgb_decode(R);
-                    orow[x * 3 + 1] += srgb_decode(G);
-                    orow[x * 3 + 2] += srgb_decode(B);
+                    float c[3];
+                    sample_yuv(Y, U, V, w, h, yStride, uvStride, uvPixelStride, x + dx, fy, c);
+                    orow[x * 3 + 0] += srgb_decode(c[0]);
+                    orow[x * 3 + 1] += srgb_decode(c[1]);
+                    orow[x * 3 + 2] += srgb_decode(c[2]);
                 }
             }
         }
@@ -2103,7 +2131,7 @@ namespace oc {
 
         std::vector<uint8_t> curLuma;
         int qw = 0, qh = 0;
-        int dx = 0, dy = 0;
+        float dx = 0.f, dy = 0.f;
         float sa = 0.f, sb = 0.f, stx = 0.f, sty = 0.f;
         bool useSim = false;
         quarter_luma(Y, w, h, yStride, curLuma, qw, qh);
@@ -2115,14 +2143,14 @@ namespace oc {
                 gHdr.qh = qh;
             } else {
                 best_shift(gHdr.refLuma, curLuma, qw, qh, 4, dx, dy);
-                dx *= 4; dy *= 4;
+                dx *= 4.f; dy *= 4.f;
                 Sim sim = estimate_sim(gHdr.refLuma, curLuma, qw, qh);
                 if (sim.ok) {
                     useSim = std::fabs(sim.a) > 0.0015f || std::fabs(sim.b) > 0.0015f;
                     sa = sim.a; sb = sim.b;
                     stx = sim.tx * 4.f; sty = sim.ty * 4.f;
-                    if (!useSim) { dx = (int) std::lround(stx); dy = (int) std::lround(sty); }
-                    else { dx = 0; dy = 0; }
+                    if (!useSim) { dx = stx; dy = sty; }
+                    else { dx = 0.f; dy = 0.f; }
                 }
             }
         }
@@ -2157,17 +2185,7 @@ namespace oc {
                     const float qy = sb * px + (1.f + sa) * py + cy + sty;
                     sample_yuv(Y, U, V, w, h, yStride, uvStride, uvPixelStride, qx, qy, c);
                 } else {
-                    int sx = x + dx;
-                    int sy = y + dy;
-                    if (sx < 0) sx = 0; else if (sx >= w) sx = w - 1;
-                    if (sy < 0) sy = 0; else if (sy >= h) sy = h - 1;
-                    const int ui = (sx >> 1) * uvPixelStride;
-                    const int yy = Y[(size_t) sy * yStride + sx];
-                    const int uu = U[(size_t) (sy >> 1) * uvStride + ui];
-                    const int vv = V[(size_t) (sy >> 1) * uvStride + ui];
-                    c[0] = clampf((yy - 16.f) * 1.164f + 1.793f * (vv - 128.f), 0.f, 255.f) / 255.f;
-                    c[1] = clampf((yy - 16.f) * 1.164f - 0.213f * (uu - 128.f) - 0.533f * (vv - 128.f), 0.f, 255.f) / 255.f;
-                    c[2] = clampf((yy - 16.f) * 1.164f + 2.112f * (uu - 128.f), 0.f, 255.f) / 255.f;
+                    sample_yuv(Y, U, V, w, h, yStride, uvStride, uvPixelStride, x + dx, y + dy, c);
                 }
                 const float lr = srgb_decode(c[0]) * g;
                 const float lg = srgb_decode(c[1]) * g;

@@ -87,11 +87,18 @@ class OverlayView(context: Context) : View(context), SensorEventListener {
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 
+    /** 取景画幅矩形（像素）。设置后网格、水平仪、对焦框都只在框内画。 */
+    var frameRect: android.graphics.RectF? = null
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val w = width.toFloat()
         val h = height.toFloat()
         if (w <= 0f) return
+
+        // 画幅外的黑边不叠引导线，否则像把网格画到了相框外面
+        canvas.save()
+        frameRect?.let { canvas.clipRect(it) }
 
         when (gridMode) {
             1 -> {
@@ -151,6 +158,7 @@ class OverlayView(context: Context) : View(context), SensorEventListener {
         if (locked) {
             canvas.drawText("AE/AF LOCK", dp(16f), dp(28f) + h * 0.5f - dp(90f), text)
         }
+        canvas.restore()
     }
 
     private fun dp(v: Float): Float = v * resources.displayMetrics.density

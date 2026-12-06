@@ -132,5 +132,62 @@ int main() {
         printf("halo 边界内侧提亮差=%.1f (near=%.1f far=%.1f)\n",
                nearEdge - farDark, nearEdge, farDark);
     }
+
+    // 多帧堆栈手持效果：三帧之间带小数像素的整体漂移（3.6, 2.4 / 7.2, 4.8），
+    // 另有一个 40x40 的"车"在动。对齐够准的话，堆栈结果在静态区应该和单帧几乎一样。
+    {
+        auto base = [](float x, float y) {
+            const unsigned hsh = (unsigned)((int)(x / 6) * 73856093) ^ (unsigned)((int)(y / 6) * 19349663);
+            const float r = (float)((hsh * 2654435761u) % 1000u) / 1000.f;
+            return clampf(60.f + 130.f * r, 16.f, 235.f);
+        };
+        auto makeFrame = [&](float shx, float shy, int carX, std::vector<uint8_t> &out) {
+            out.assign((size_t)w*h, 20);
+            for (int y = 0; y < h; ++y)
+                for (int x = 0; x < w; ++x) {
+                    const float fx = x + shx, fy = y + shy;
+                    const int ix = (int)fx, iy = (int)fy;
+                    const float ax = fx - ix, ay = fy - iy;
+                    float v = base((float)ix, (float)iy) * (1-ax) * (1-ay)
+                            + base((float)ix+1, (float)iy) * ax * (1-ay)
+                            + base((float)ix, (float)iy+1) * (1-ax) * ay
+                            + base((float)ix+1, (float)iy+1) * ax * ay;
+                    if (x >= carX && x < carX + 40 && y >= 200 && y < 240) v = 240.f;
+                    out[(size_t)y*w+x] = (uint8_t)v;
+                }
+        };
+        std::vector<uint8_t> f0, f1, f2;
+        makeFrame(0.f, 0.f, 200, f0);
+        makeFrame(3.6f, 2.4f, 240, f1);
+        makeFrame(7.2f, 4.8f, 280, f2);
+        stack_begin(w, h);
+        stack_add(f0.data(), U.data(), V.data(), w, h, w, w/2, 2);
+        stack_add(f1.data(), U.data(), V.data(), w, h, w, w/2, 2);
+        stack_add(f2.data(), U.data(), V.data(), w, h, w, w/2, 2);
+        OcTail t = tp; t.sharpen = 0.f; t.denoise = 0.f; t.shadow = 0.f;
+        stack_finish(rgba.data(), t, false);
+        std::vector<uint8_t> gray3((size_t)w*h);
+        for (int i = 0; i < w*h; ++i) gray3[i] = rgba[i*4];
+        std::vector<uint8_t> ref((size_t)w*h*4);
+        stack_begin(w, h);
+        stack_add(f0.data(), U.data(), V.data(), w, h, w, w/2, 2);
+        stack_finish(ref.data(), t, false);
+        double diff = 0; long cnt = 0;
+        for (int y = 260; y < h - 4; ++y)
+            for (int x = 4; x < w - 4; ++x) {
+                const int i = y*w + x;
+                diff += fabs((double)gray3[i] - ref[i*4]);
+                cnt++;
+            }
+        long ghost = 0;
+        for (int y = 260; y < h - 4; ++y)
+            for (int x = 4; x < w - 4; ++x) {
+                const int i = y*w + x;
+                if (fabs((double)gray3[i] - ref[i*4]) > 28) ghost++;
+            }
+        printf("手持堆栈 亚像素漂移 平均差=%.2f/255 重影像素=%.2f%%\n",
+               diff / cnt, 100.0 * ghost / cnt);
+    }
+
     return 0;
 }

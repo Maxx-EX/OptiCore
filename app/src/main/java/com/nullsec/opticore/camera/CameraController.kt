@@ -83,6 +83,9 @@ class CameraController(private val ctx: Context) {
     var focusDiag = 0f
     var afLocked = false
     var zoom = 1f
+
+    /** 成片裁切画幅（宽/高）。0 = 不裁。取景框看到的范围就是这里裁出来的范围。 */
+    @Volatile var stillAspect = 0f
     var flash = 0        // 0 关 / 1 自动 / 2 强制 / 3 常亮
 
     /** 预览流的宽高比。裁剪区必须与它一致，否则 HAL 会把 4:3 的传感器区域
@@ -234,12 +237,13 @@ class CameraController(private val ctx: Context) {
                     }
                     // 第一次偶发错误静默重开：用户正在取景，弹一句"相机异常"只会吓人，
                     // 真正恢复不了的时候（第二次）才说话。
-                    if (errorStreak >= 2) {
+                    // 同一档位只提示一次。以前每报一次错就弹一次"最稳配置"，
+                    // 正常取景时反复横跳的提示比错误本身还吵。
+                    if (errorStreak >= 2 && lastNotifiedLevel != cfgLevel) {
+                        lastNotifiedLevel = cfgLevel
                         callback?.onError(
-                            when {
-                                cfgLevel >= 3 -> "相机异常（$error），已切到最稳配置，正在重开"
-                                else -> "相机异常（$error），已降档到第 $cfgLevel 级，正在重开"
-                            }
+                            if (cfgLevel >= 3) "相机不稳，已切到兼容配置并在重开"
+                            else "相机不稳，已降到第 $cfgLevel 级配置并在重开"
                         )
                     }
                     // 退避：800 → 1600 → 3200 → 6400，上限 6 秒。
@@ -264,6 +268,7 @@ class CameraController(private val ctx: Context) {
     private val prefs by lazy { ctx.getSharedPreferences("opticore", android.content.Context.MODE_PRIVATE) }
     @Volatile var cfgLevel: Int = 0
     private var errorStreak = 0
+    private var lastNotifiedLevel = -1
     private var lastResultAt = 0L
 
     init {
@@ -1097,6 +1102,28 @@ class CameraController(private val ctx: Context) {
                 if (r !== bmp) bmp.recycle()
                 r
             }.getOrDefault(bmp)
+        }
+
+        // 按取景画幅中心裁切：取景器里看到哪一块，成片就是哪一块
+        if (stillAspect > 0.01f) {
+            val cur = bmp.width.toFloat() / bmp.height.toFloat()
+            val r = when {
+                cur > stillAspect + 0.004f -> {
+                    val nw = (bmp.height * stillAspect).toInt().coerceAtLeast(2)
+                    val x = (bmp.width - nw) / 2
+                    Bitmap.createBitmap(bmp, x, 0, nw, bmp.height)
+                }
+                cur < stillAspect - 0.004f -> {
+                    val nh = (bmp.width / stillAspect).toInt().coerceAtLeast(2)
+                    val y = (bmp.height - nh) / 2
+                    Bitmap.createBitmap(bmp, 0, y, bmp.width, nh)
+                }
+                else -> null
+            }
+            if (r != null) {
+                if (r !== bmp) bmp.recycle()
+                bmp = r
+            }
         }
 
         val jpeg = com.nullsec.opticore.core.Storage.tempFile(ctx, "jpg")
