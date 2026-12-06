@@ -1,16 +1,16 @@
 {
-  "versionCode": 46,
-  "versionName": "1.22.0",
+  "versionCode": 47,
+  "versionName": "1.23.0",
   "date": "2026-12-06",
   "size": "3.5 MB",
-  "apk": "https://aka.doubaocdn.com/s/6UJ7gTVhgP",
+  "apk": "https://aka.doubaocdn.com/s/tWDRI18CMk",
   "notes": [
-    "修复闪退：设置面板重建时自己调自己，栈溢出（StackOverflowError），凡是要重建面板的开关都会崩",
-    "人像虚化重做：软肤色概率替代硬掩膜、细节保护留住发丝、引导滤波精化权重、亮度近邻加权采样",
-    "人脸区被误糊的改动量 11.25→0.36/255，发丝边缘对比 55.8→105.1，背景更糊",
-    "美颜改为 0–100 连续滑杆，拖动实时预览，松手才提示",
-    "录像跟随画幅；直方图与测光只统计画幅内",
-    "DNG 跟随所选画幅，与 JPEG 同框"
+    "菜单去重：一个参数只留一个入口，不再三处并存",
+    "删掉面板里重复的一份「滤镜」；「色调」只保留一段",
+    "雾天、成片锐化、白平衡、峰值/斑马从设置面板移出，统一在专业面板调",
+    "托盘五个美颜 chip 收成一个「人像」入口，点它直接跳到面板人像段",
+    "肤色/柔光/暗角/虚化改成面板内的连续滑杆",
+    "修 rebuildPanel 自递归导致的闪退（1.22.0）"
   ],
-  "source": "https://aka.doubaocdn.com/s/kQalDGq3qJ"
+  "source": "https://aka.doubaocdn.com/s/j7qOdVDYHg"
 }

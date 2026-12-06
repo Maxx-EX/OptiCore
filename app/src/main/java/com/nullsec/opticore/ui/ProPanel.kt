@@ -64,17 +64,19 @@ class ProPanel(context: Context) : FrameLayout(context) {
         Group(
             "色彩",
             listOf("WB" to "色温"),
-            listOf("NEUTRAL" to "中性还原", "HZ" to "雾天去雾")
+            listOf("HZ" to "雾天去雾")
         ),
         Group(
             "对焦",
             listOf("F" to "手动对焦"),
             listOf("AFL" to "对焦锁定", "PEAK" to "峰值辅助")
         ),
+        // DNG 归设置面板的「处理域」，多帧（含 1/3/5/8F 与 HDR）归「多帧堆栈」，
+        // 这里只留拍摄时要当场拧的两个量，避免同一个开关三处出现。
         Group(
             "画质",
             listOf("DN" to "降噪", "SH" to "成片锐化"),
-            listOf("DNG" to "DNG 直出", "MF" to "多帧堆叠")
+            emptyList()
         )
     )
 

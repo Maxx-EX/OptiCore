@@ -103,6 +103,8 @@ class MainActivity : Activity() {
     private val zoomChips = ArrayList<TextView>()
     private lateinit var deck: LinearLayout
     private lateinit var panelScroll: ScrollView
+    /** 段名 → 标题视图，用来从托盘跳进面板的某一段 */
+    private val secIndex = HashMap<String, View>()
     private lateinit var actionRow: LinearLayout
     private lateinit var flashBtn: FlashIcon
     private lateinit var gearBtn: GearIcon
@@ -110,10 +112,6 @@ class MainActivity : Activity() {
     private lateinit var portraitScroll: HorizontalScrollView
     private lateinit var portraitRow: LinearLayout
     private lateinit var beautyChip: TextView
-    private lateinit var skinChip: TextView
-    private lateinit var softChip: TextView
-    private lateinit var vigChip: TextView
-    private lateinit var bokehChip: TextView
     private lateinit var flipBtn: FlipIcon
     private var flash = 0
     private var compact = false
@@ -513,53 +511,11 @@ class MainActivity : Activity() {
             addView(portraitRow, ViewGroup.LayoutParams(-2, -2))
         }
         deck.addView(portraitScroll, LinearLayout.LayoutParams(-1, -2))
-        beautyChip = chip("") {
-            beauty = when {
-                beauty < 0.05f -> 0.35f
-                beauty < 0.45f -> 0.7f
-                beauty < 0.85f -> 1f
-                else -> 0f
-            }
-            paintPortrait(); applyLook()
-        }
+        // 人像这五项（美颜/肤色/柔光/暗角/虚化）以前一整套躺在托盘里，
+        // 和设置面板里的人像段互相重复。托盘只留一个入口，显示当前强度，
+        // 点它打开面板并滚到人像段——一个参数只有一个家。
+        beautyChip = chip("人像 40%") { openSettingsAt("人像") }
         portraitRow.addView(beautyChip, LinearLayout.LayoutParams(-2, -2))
-        skinChip = chip("") {
-            skinWarm = when {
-                skinWarm < -0.1f -> 0f
-                skinWarm < 0.2f -> 0.6f
-                else -> -0.5f
-            }
-            paintPortrait(); applyLook()
-        }
-        portraitRow.addView(skinChip, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
-        softChip = chip("") {
-            softGlow = when {
-                softGlow < 0.1f -> 0.3f
-                softGlow < 0.5f -> 0.65f
-                else -> 0f
-            }
-            paintPortrait(); applyLook()
-        }
-        portraitRow.addView(softChip, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
-        vigChip = chip("") {
-            vig = when {
-                vig < 0.1f -> 0.2f
-                vig < 0.35f -> 0.45f
-                else -> 0f
-            }
-            paintPortrait(); applyLook()
-        }
-        portraitRow.addView(vigChip, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
-        bokehChip = chip("") {
-            bokeh = when {
-                bokeh < 0.05f -> 0.25f
-                bokeh < 0.4f -> 0.5f
-                bokeh < 0.7f -> 0.75f
-                else -> 0f
-            }
-            paintPortrait(); applyLook()
-        }
-        portraitRow.addView(bokehChip, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
         paintPortrait()
 
         modeBar = LinearLayout(this).apply {
@@ -600,7 +556,8 @@ class MainActivity : Activity() {
             }
         }
         leftGroup.addView(thumb, LinearLayout.LayoutParams(dp(42), dp(42)))
-        presetChip = chip("NEUTRAL") { cyclePreset() }
+        // 色调也不再在托盘上循环：点一下进面板去选，托盘只显示当前是什么
+        presetChip = chip("NEUTRAL") { openSettingsAt("色调") }
         leftGroup.addView(presetChip, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
         actionRow.addView(leftGroup, LinearLayout.LayoutParams(0, -2, 1f))
 
@@ -980,6 +937,17 @@ class MainActivity : Activity() {
         if (show) panelScroll.post { panelScroll.scrollTo(0, 0) }
     }
 
+    /** 从托盘跳进面板的某一段：开面板 → 滚到那一段。 */
+    private fun openSettingsAt(name: String) {
+        if (panelScroll.visibility != View.VISIBLE) togglePanel()
+        val jump = Runnable {
+            val v = secIndex[name] ?: return@Runnable
+            panelScroll.smoothScrollTo(0, v.top - dp(6))
+        }
+        panelScroll.post(jump)
+        panelScroll.postDelayed(jump, 90)
+    }
+
     /** 横屏抽屉打开时，托盘收到左边，别被抽屉盖住半截。 */
     private fun layoutDeck() {
         val lp = deck.layoutParams as? FrameLayout.LayoutParams ?: return
@@ -1054,10 +1022,20 @@ class MainActivity : Activity() {
     }
 
     private fun buildPanel() {
+        secIndex.clear()
         val headRow = row()
         headRow.addView(actionChip("收起面板") { togglePanel() })
         headRow.addView(actionChip("专业面板") { openPro() })
         panel.addView(headRow)
+        // 这里只放"不常改"的东西。曝光、ISO、快门、对焦、白平衡、降噪、
+        // 锐化、雾天、多帧这些拍摄时随手要动的，全在专业面板里，不在这儿重复一遍。
+        panel.addView(TextView(this).apply {
+            text = "曝光 / ISO / 快门 / 对焦 / 白平衡 / 降噪 / 锐化 / 雾天 / 多帧 → 专业面板"
+            setTextColor(Look.p.textSoft)
+            textSize = 9.5f
+            setPadding(dp(16), dp(2), dp(16), dp(4))
+            setOnClickListener { openPro() }
+        })
 
         panel.addView(sectionTitle("外观"))
         val lookRow = row()
@@ -1073,7 +1051,7 @@ class MainActivity : Activity() {
             toast("画幅：" + aspectLabel())
         })
 
-        panel.addView(sectionTitle("美颜"))
+        panel.addView(sectionTitle("人像").also { secIndex["人像"] = it })
         // 档位换成滑杆：0–100 连续调，松手才落盘。拖动时只更新预览，
         // 不然每动一格就 refreshStatus，状态行会跳。
         val beautyPct = TextView(this).apply {
@@ -1115,7 +1093,27 @@ class MainActivity : Activity() {
         bRow.addView(beautyPct)
         panel.addView(bRow)
 
-        panel.addView(sectionTitle("滤镜"))
+        // 这四项以前在托盘上，跟专业参数、设置面板三处并存，功能重复且占屏。
+        // 现在只在人像这一段里，用同一种滑杆写法。
+        panel.addView(sliderRow("肤色", -1f, 1f, skinWarm) { v ->
+            skinWarm = v
+            paintPortrait(); applyLook()
+        })
+        panel.addView(sliderRow("柔光", 0f, 1f, softGlow) { v ->
+            softGlow = v
+            paintPortrait(); applyLook()
+        })
+        panel.addView(sliderRow("暗角", 0f, 1f, vig) { v ->
+            vig = v
+            paintPortrait(); applyLook()
+        })
+        panel.addView(sliderRow("虚化", 0f, 1f, bokeh) { v ->
+            bokeh = v
+            paintPortrait()
+            applyLook()
+        })
+
+        panel.addView(sectionTitle("色调").also { secIndex["色调"] = it })
         val flRow = row()
         Presets.all.forEach { p ->
             val cv = chip(p.label) {
@@ -1130,20 +1128,6 @@ class MainActivity : Activity() {
         }
         panel.addView(flRow)
 
-        panel.addView(sectionTitle("雾天"))
-        val hzRow = row()
-        listOf(0f to "关", 0.45f to "轻", 0.8f to "重").forEach { pair ->
-            val cv = chip(pair.second) {
-                haze = pair.first
-                applyLook()
-                rebuildPanel()
-                toast(if (pair.first < 0.01f) "雾天去雾已关闭" else "雾天去雾：" + pair.second + "（成片与取景同步）")
-            }
-            paintToggle(cv, Math.abs(haze - pair.first) < 0.02f)
-            hzRow.addView(cv)
-        }
-        panel.addView(hzRow)
-
         panel.addView(sectionTitle("相机稳定性"))
         val cfgRow = row()
         cfgRow.addView(chip("当前降档 " + getSharedPreferences("opticore", Context.MODE_PRIVATE)
@@ -1155,19 +1139,6 @@ class MainActivity : Activity() {
             recreate()
         })
         panel.addView(cfgRow)
-
-        panel.addView(sectionTitle("成片锐化"))
-        val shRow = row()
-        listOf(0.35f to "轻", 0.70f to "中", 1.05f to "强").forEach { pair ->
-            val cv = chip(pair.second) {
-                stillSharpen = pair.first
-                rebuildPanel()
-                toast("成片锐化：" + pair.second)
-            }
-            paintToggle(cv, Math.abs(stillSharpen - pair.first) < 0.02f)
-            shRow.addView(cv)
-        }
-        panel.addView(shRow)
 
         panel.addView(sectionTitle("取景清晰度"))
         val pvRow = row()
@@ -1207,17 +1178,6 @@ class MainActivity : Activity() {
             wantDng = on
             rebuildPanel()
         })
-        domainRow.addView(toggle(denoiseLabel(), denoise > 0.001f) {
-            denoise = when {
-                denoise < 0.05f -> 0.35f
-                denoise < 0.5f -> 0.7f
-                denoise < 0.85f -> 1f
-                else -> 0f
-            }
-            controller?.denoise = denoise
-            rebuildPanel()
-            toast(if (denoise > 0.001f) "降噪：" + denoiseLabel().removePrefix("降噪 ") + "（按区域自适应）" else "降噪已关闭")
-        })
         panel.addView(domainRow)
         if (wantDng) {
             panel.addView(TextView(this).apply {
@@ -1228,16 +1188,6 @@ class MainActivity : Activity() {
                 setLineSpacing(dp(2).toFloat(), 1f)
             })
         }
-        if (denoise > 0.001f) {
-            panel.addView(TextView(this).apply {
-                text = "降噪按区域分配：雾、天空、墙面这类平坦低反差区加压去噪；招牌字、屋瓦、织物这类高反差结构自动减量保护。不用手动切档。"
-                setTextColor(Look.p.textSoft)
-                textSize = 10f
-                setPadding(dp(16), dp(2), dp(16), dp(2))
-                setLineSpacing(dp(2).toFloat(), 1f)
-            })
-        }
-
         val toneRow = row()
         listOf(0f, 0.35f, 0.7f).forEach { v ->
             toneRow.addView(toggle(if (v == 0f) "动态 关" else "动态 " + Math.round(v * 100) + "%", shadow == v) {
@@ -1297,57 +1247,11 @@ class MainActivity : Activity() {
             gridMode = if (gridMode == 1) 0 else 1
             overlay.gridMode = gridMode
         })
-        auxRow.addView(toggle("峰值", peaking) { on ->
-            peaking = on
-            preview.peaking = on
-        })
-        auxRow.addView(toggle("斑马纹", zebra) { on ->
-            zebra = on
-            preview.zebra = on
-        })
         auxRow.addView(toggle("假色", false) { on ->
             falseColor = on
             preview.falseColor = on
         })
-        auxRow.addView(toggle("斑马 " + Math.round(zebraTh * 100) + "%", false) {
-            zebraTh = when {
-                zebraTh < 0.90f -> 0.98f
-                zebraTh < 0.95f -> 0.90f
-                else -> 0.95f
-            }
-            preview.zebraThreshold = zebraTh
-            toast("斑马阈值 ${Math.round(zebraTh * 100)}%")
-        })
         panel.addView(auxRow)
-
-        panel.addView(sectionTitle("白平衡预设"))
-        val wbPresets = listOf(3200 to "钨丝", 4000 to "荧光", 5600 to "日光", 6500 to "阴天")
-        val wbSelected = wbPresets.indexOfFirst { it.first == kelvin }
-        // 自动 + 四个预设，仍然是单选：要么自动，要么某一个固定色温
-        val wbLabels = listOf("自动") + wbPresets.map { "${it.second} ${it.first}K" }
-        panel.addView(choiceRow(wbLabels, if (manualWb) wbSelected + 1 else 0) { i ->
-            if (i == 0) {
-                manualWb = false
-                toast("白平衡：自动")
-            } else {
-                kelvin = wbPresets[i - 1].first
-                manualWb = true
-                toast("白平衡：" + wbPresets[i - 1].second)
-            }
-            pushToController()
-            refreshStatus()
-        })
-
-        panel.addView(sectionTitle("滤镜"))
-        val lutRow = row()
-        Presets.all.forEach { p ->
-            lutRow.addView(toggle(p.code, presetId == p.id) {
-                presetId = p.id
-                customLut = null
-                applyPreset()
-            })
-        }
-        panel.addView(lutRow)
 
         val ioRow = row()
         ioRow.addView(toggle("导入 .cube", false) { pickLut() })
@@ -1410,6 +1314,32 @@ class MainActivity : Activity() {
         letterSpacing = 0.24f
         typeface = Typeface.MONOSPACE
         setPadding(0, dp(14), 0, dp(6))
+    }
+
+    /** 一行「标签 + 细滑杆」，标签宽固定，滑杆吃掉剩余宽度。 */
+    private fun sliderRow(label: String, min: Float, max: Float, init: Float,
+                          onChange: (Float) -> Unit): LinearLayout {
+        val r = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), 0, dp(16), 0)
+        }
+        r.addView(TextView(this).apply {
+            text = label
+            setTextColor(Look.p.text)
+            textSize = 13f
+            minWidth = dp(44)
+        })
+        val s = LineSlider(this).apply {
+            this.min = min
+            this.max = max
+            value = init
+            refreshColors()
+            onMove = onChange
+            onCommit = { onChange(it) }
+        }
+        r.addView(s, LinearLayout.LayoutParams(0, dp(34), 1f))
+        return r
     }
 
     private fun row() = LinearLayout(this).apply {
@@ -1552,20 +1482,8 @@ class MainActivity : Activity() {
     }
 
     private fun paintPortrait() {
-        beautyChip.text = "美化 " + Math.round(beauty * 100) + "%"
-        skinChip.text = when {
-            skinWarm < -0.1f -> "肤色 冷"
-            skinWarm < 0.2f -> "肤色 中性"
-            else -> "肤色 暖"
-        }
-        softChip.text = "柔光 " + Math.round(softGlow * 100) + "%"
-        vigChip.text = "暗角 " + Math.round(vig * 100) + "%"
-        bokehChip.text = if (bokeh < 0.05f) "虚化 关" else "虚化 " + Math.round(bokeh * 100) + "%"
-        paintToggle(bokehChip, bokeh > 0.05f)
+        beautyChip.text = if (beauty < 0.005f) "人像 关" else "人像 " + Math.round(beauty * 100) + "%"
         paintToggle(beautyChip, beauty > 0.05f)
-        paintToggle(softChip, softGlow > 0.05f)
-        paintToggle(vigChip, vig > 0.05f)
-        paintToggle(skinChip, true)
     }
 
     /** 按模式把整组外观参数下发到取景，成片读同一组值，做到所见即所得。 */
