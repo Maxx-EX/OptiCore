@@ -51,6 +51,7 @@ import com.nullsec.opticore.ui.Look
 import com.nullsec.opticore.ui.HistogramView
 import com.nullsec.opticore.ui.VideoPlayerView
 import com.nullsec.opticore.ui.OverlayView
+import com.nullsec.opticore.ui.ProPanel
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.ln
@@ -72,6 +73,7 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var presetChip: TextView
     private lateinit var panel: LinearLayout
+    private var proPanel: ProPanel? = null
     private lateinit var about: AboutView
     private var chipsBar: LinearLayout? = null
     private var manualMode = false
@@ -302,9 +304,14 @@ class MainActivity : Activity() {
         topDock = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            // 深色下文字本来就压得住，不加底；浅色必须垫一层，白字才不糊在画面上
-            setBackgroundColor(if (Look.p.isDark) Color.TRANSPARENT else Look.p.dockA)
-            setPadding(dp(18), dp(38), dp(14), 0)
+            // 顶部信息改成一张浮起的小卡：不再通栏压一条，取景器显得更整
+            background = GradientDrawable().apply {
+                cornerRadius = dp(16).toFloat()
+                setColor(if (Look.p.isDark) 0x8C0B0B0B.toInt() else Look.p.dockA)
+                setStroke(dp(1), if (Look.p.isDark) 0x1AFFFFFF else Look.p.stroke)
+            }
+            elevation = dp(4).toFloat()
+            setPadding(dp(14), dp(8), dp(8), dp(8))
         }
         status = TextView(this).apply {
             setTextColor(Look.p.text)
@@ -321,24 +328,46 @@ class MainActivity : Activity() {
         flashBtn = FlashIcon(this).apply { setOnClickListener { cycleFlash() } }
         topDock.addView(flashBtn, LinearLayout.LayoutParams(dp(40), dp(40)))
 
-        gearBtn = GearIcon(this).apply { setOnClickListener { togglePanel() } }
+        gearBtn = GearIcon(this).apply {
+            setOnClickListener { if (mode == Mode.PRO) openPro() else togglePanel() }
+            setOnLongClickListener { togglePanel(); true }
+        }
         topDock.addView(gearBtn, LinearLayout.LayoutParams(dp(40), dp(40)))
 
         // 顶上/底部托盘必须自己吃掉点击：留白处漏到取景器上会变成对焦手势，
         // 用起来就像"按钮点不动"。
         topDock.isClickable = true
         topDock.setOnClickListener { }
-        root.addView(topDock, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
+        root.addView(
+            topDock,
+            FrameLayout.LayoutParams(-1, -2, Gravity.TOP).apply {
+                marginStart = dp(10)
+                marginEnd = dp(10)
+                // 悬浮卡不能压在状态栏底下，往下让出一个状态栏高度
+                topMargin = statusBarHeight() + dp(8)
+            }
+        )
 
 
         // 底部托盘：整块深色底，信息不再压在画面上
         deck = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Look.p.surface)
+            // 托盘改成上圆角的一块：和取景框之间有条边界，画面不再被硬切一刀
+            background = GradientDrawable().apply {
+                cornerRadii = floatArrayOf(
+                    dp(22).toFloat(), dp(22).toFloat(), dp(22).toFloat(), dp(22).toFloat(),
+                    0f, 0f, 0f, 0f
+                )
+                setColor(Look.p.surface)
+            }
+            clipToPadding = false
         }
         deck.addView(
             View(this).apply { setBackgroundColor(Look.p.divider) },
-            LinearLayout.LayoutParams(-1, dp(1))
+            LinearLayout.LayoutParams(-1, dp(1)).apply {
+                marginStart = dp(16)
+                marginEnd = dp(16)
+            }
         )
 
         panel = LinearLayout(this).apply {
@@ -634,15 +663,144 @@ class MainActivity : Activity() {
         refreshStatus()
     }
 
+    /** 参数的文字形式，弧线滑杆和专业面板共用，别两处各写一份。 */
+    private fun paramText(p: P): String = when (p) {
+        P.EV -> String.format("%+.1f EV", ev)
+        P.ISO -> "$iso"
+        P.SHUTTER -> fmtShutter(shutterNs)
+        P.WB -> "$kelvin K"
+        P.FOCUS -> fmtFocus()
+    }
+
     private fun updateArcText() {
-        arc.valueText = when (param) {
-            P.EV -> String.format("%+.1f EV", ev)
-            P.ISO -> "$iso"
-            P.SHUTTER -> fmtShutter(shutterNs)
-            P.WB -> "$kelvin K"
-            P.FOCUS -> fmtFocus()
-        }
+        arc.valueText = paramText(param)
         arc.invalidate()
+    }
+
+    private val proKeyMap = mapOf(
+        "EV" to P.EV, "ISO" to P.ISO, "S" to P.SHUTTER, "WB" to P.WB, "F" to P.FOCUS
+    )
+
+    private fun openPro() {
+        if (proPanel == null) {
+            val pp = ProPanel(this)
+            pp.host = object : ProPanel.Host {
+                override fun proNorm(key: String): Float {
+                    proKeyMap[key]?.let { param = it; return currentNorm() }
+                    return when (key) {
+                        "DN" -> (denoise / 0.90f).coerceIn(0f, 1f)
+                        "SH" -> ((stillSharpen - 0.35f) / 0.70f).coerceIn(0f, 1f)
+                        else -> 0.5f
+                    }
+                }
+
+                override fun proText(key: String): String {
+                    proKeyMap[key]?.let { return paramText(it) }
+                    return when (key) {
+                        "DN" -> when {
+                            denoise < 0.05f -> "关"
+                            denoise < 0.45f -> "低"
+                            denoise < 0.75f -> "中"
+                            else -> "高"
+                        }
+                        "SH" -> Math.round(stillSharpen / 1.05f * 100).toString() + "%"
+                        else -> "—"
+                    }
+                }
+
+                override fun proSet(key: String, t: Float) {
+                    val k = proKeyMap[key]
+                    if (k != null) {
+                        param = k
+                        markSelected(k)
+                        applyParam(t)
+                        return
+                    }
+                    when (key) {
+                        "DN" -> { denoise = t * 0.90f; applyLook() }
+                        "SH" -> { stillSharpen = 0.35f + t * 0.70f }
+                    }
+                }
+
+                override fun proOn(key: String): Boolean = when (key) {
+                    "M" -> manualMode
+                    "ZEB" -> zebra
+                    "NEUTRAL" -> customLut == null && presetId == 0
+                    "HZ" -> haze > 0.05f && haze < 0.6f
+                    "AFL" -> afLock
+                    "PEAK" -> peaking
+                    "DNG" -> wantDng
+                    "MF" -> frames > 1
+                    else -> false
+                }
+
+                override fun proTap(key: String) {
+                    when (key) {
+                        "M" -> toggleAuto()
+                        "ZEB" -> { zebra = !zebra; preview.zebra = zebra }
+                        "NEUTRAL" -> {
+                            customLut = null
+                            presetId = 0
+                            applyPreset()
+                            applyLook()
+                        }
+                        "HZ" -> {
+                            haze = when {
+                                haze < 0.05f -> 0.45f
+                                haze < 0.6f -> 0.80f
+                                else -> 0f
+                            }
+                            applyLook()
+                        }
+                        "AFL" -> {
+                            afLock = !afLock
+                            overlay.locked = afLock
+                            controller?.afLocked = afLock
+                        }
+                        "PEAK" -> { peaking = !peaking; preview.peaking = peaking }
+                        "DNG" -> wantDng = !wantDng
+                        "MF" -> { frames = if (frames == 1) 3 else if (frames == 3) 5 else 1 }
+                    }
+                }
+
+                override fun proSummary(): String = buildString {
+                    append(fmtShutter(shutterNs)).append(" · ISO ").append(iso)
+                    append(" · ").append(kelvin).append("K")
+                    append(String.format(" · %+.1fEV", ev))
+                    append(" · ").append(if (manualMode) "M" else "A")
+                    append(" · ").append(frames).append("F")
+                }
+
+                override fun proOpenSettings() {
+                    proPanel?.hide()
+                    if (panelScroll.visibility != View.VISIBLE) togglePanel()
+                }
+
+                override fun proReset() {
+                    ev = 0f
+                    iso = 400
+                    shutterNs = 8_000_000L
+                    kelvin = 5200
+                    manualWb = false
+                    focusDiag = 0f
+                    manualMode = false
+                    afLock = false
+                    overlay.locked = false
+                    haze = 0f
+                    controller?.afLocked = false
+                    pushToController()
+                    applyLook()
+                    refreshStatus()
+                    proPanel?.refresh()
+                    toast("专业参数已复位")
+                }
+            }
+            pp.onClosed = { }
+            root.addView(pp, FrameLayout.LayoutParams(-1, -1))
+            proPanel = pp
+        }
+        proPanel?.setCompact(compact)
+        proPanel?.show()
     }
 
     private fun fmtShutter(ns: Long): String =
@@ -791,6 +949,7 @@ class MainActivity : Activity() {
     private fun buildPanel() {
         val headRow = row()
         headRow.addView(toggle("收起面板", false) { togglePanel() })
+        headRow.addView(toggle("专业面板", false) { openPro() })
         panel.addView(headRow)
 
         panel.addView(sectionTitle("外观"))
@@ -1194,6 +1353,8 @@ class MainActivity : Activity() {
             controller?.let { it.manual = false; it.afLocked = false }
             pushToController()
         }
+        if (m == Mode.PRO) ui.postDelayed({ if (mode == Mode.PRO) openPro() }, 140)
+        else proPanel?.hide()
         refreshStatus()
     }
 
@@ -1769,6 +1930,11 @@ class MainActivity : Activity() {
 
     private fun toast(msg: String) =
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+
+    private fun statusBarHeight(): Int {
+        val id = resources.getIdentifier("status_bar_height", "dimen", "android")
+        return if (id > 0) resources.getDimensionPixelSize(id) else dp(24)
+    }
 
     private fun dp(v: Int): Int =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()

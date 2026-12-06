@@ -109,6 +109,44 @@ h1 .thin{display:block;font-family:var(--mono);font-size:clamp(12px,1.6vw,15px);
 .hud .arc::after{content:"";position:absolute;left:8%;top:16%;width:12px;height:12px;border-radius:50%;background:var(--cy);box-shadow:0 0 18px rgba(0,229,255,.8)}
 .hud .tag{position:absolute;right:8%;bottom:10%;font-family:var(--mono);font-size:10px;letter-spacing:.22em;color:var(--dim2)}
 
+
+/* ---------- pro panel showcase ---------- */
+.pro{display:grid;grid-template-columns:1fr 380px;gap:64px;align-items:center;margin-top:52px}
+.pro .copy p{color:var(--dim);font-size:14px;line-height:1.9;margin-top:16px}
+.pro .copy .klist{margin-top:26px;display:flex;flex-direction:column;gap:14px}
+.pro .copy .klist div{display:flex;gap:12px;align-items:flex-start;font-size:13.5px;color:var(--dim)}
+.pro .copy .klist i{flex:0 0 auto;margin-top:7px;width:5px;height:5px;border-radius:50%;background:var(--cy);box-shadow:0 0 10px rgba(0,229,255,.7)}
+.sheet{
+  background:linear-gradient(180deg,#101314,#0A0C0C);border:1px solid var(--line);
+  border-radius:26px;padding:14px 16px 18px;box-shadow:0 40px 80px -40px #000, 0 0 0 1px rgba(0,229,255,.05);
+  position:relative;overflow:hidden;
+}
+.sheet::before{content:"";position:absolute;left:0;right:0;top:0;height:1px;
+  background:linear-gradient(90deg,transparent,rgba(0,229,255,.9),transparent)}
+.sheet .hh{width:42px;height:4px;border-radius:3px;background:rgba(255,255,255,.25);margin:4px auto 14px}
+.sheet .top{display:flex;align-items:center;gap:10px;padding:0 4px}
+.sheet .badge{font-family:var(--mono);font-size:10px;letter-spacing:.18em;font-weight:700;color:#041014;
+  background:linear-gradient(90deg,#00E5FF,#7CF7FF);border-radius:7px;padding:4px 9px}
+.sheet .ttl{font-size:15px;font-weight:600}
+.sheet .sum{font-family:var(--mono);font-size:9.5px;letter-spacing:.1em;color:var(--dim2);margin-top:2px}
+.sheet .tabs{display:flex;margin:16px 0 12px;position:relative}
+.sheet .tabs span{flex:1;text-align:center;font-family:var(--mono);font-size:12px;color:var(--dim2);padding:8px 0 12px}
+.sheet .tabs span.on{color:var(--fg);font-weight:600}
+.sheet .tabs::after{content:"";position:absolute;bottom:0;left:26%;width:23%;height:2px;border-radius:2px;background:var(--cy)}
+.sheet .prow{background:rgba(255,255,255,.055);border-radius:15px;padding:12px 14px;margin-bottom:8px}
+.sheet .prow .lbl{display:flex;justify-content:space-between;font-size:12px}
+.sheet .prow .val{font-family:var(--mono);color:var(--cy);font-size:13px}
+.sheet .track{position:relative;height:3px;border-radius:2px;background:rgba(255,255,255,.16);margin-top:12px}
+.sheet .track b{position:absolute;left:0;top:0;bottom:0;border-radius:2px;background:var(--cy)}
+.sheet .track u{position:absolute;top:50%;width:13px;height:13px;border-radius:50%;background:var(--cy);
+  transform:translate(-50%,-50%);box-shadow:0 0 0 2.5px #0A0C0C}
+.sheet .ft{display:flex;gap:8px;margin-top:14px}
+.sheet .ft span{flex:1;text-align:center;font-family:var(--mono);font-size:11px;color:var(--fg);
+  background:rgba(255,255,255,.07);border:1px solid var(--line);border-radius:12px;padding:10px 0}
+.sheet .ghost{position:absolute;left:0;right:0;bottom:-6px;height:120px;pointer-events:none;
+  background:linear-gradient(180deg,transparent,rgba(0,229,255,.06))}
+@media (max-width:860px){ .pro{grid-template-columns:1fr;gap:34px} }
+
 /* ---------- sections ---------- */
 section{padding:92px 0;border-top:1px solid var(--line);position:relative}
 .slabel{font-family:var(--mono);font-size:11px;letter-spacing:.3em;color:var(--cy)}
@@ -188,6 +226,7 @@ footer{border-top:1px solid var(--line);padding:44px 0 60px}
     <div class="brand"><i></i>OPTI CORE</div>
     <div class="links">
       <a href="#feat">特性</a>
+      <a href="#pro">面板</a>
       <a href="#engine">引擎</a>
       <a href="#spec">规格</a>
       <a href="#log">更新</a>
@@ -278,6 +317,51 @@ footer{border-top:1px solid var(--line);padding:44px 0 60px}
   </div>
 </section>
 
+
+<section id="pro">
+  <div class="wrap">
+    <div class="slabel reveal">PRO SHEET / 1.7.1</div>
+    <h2 class="reveal">专业模式有了自己的面板</h2>
+    <p class="sub reveal">参数是高频动作，设置是低频动作。混在一张长列表里，找一个 ISO 要滚三屏——所以它们分开了。</p>
+    <div class="pro">
+      <div class="copy reveal">
+        <p>底部升起一张哑光卡片，四个分组横向切：曝光、色彩、对焦、画质。每条参数是一张卡，左边名字、右边实时数值，底下一条细轨直接拖。</p>
+        <div class="klist">
+          <div><i></i><span><b>下拉关闭</b>：按住顶部把手往下拖，超过阈值或快速一甩就收起，没拖够会带阻尼弹回。</span></div>
+          <div><i></i><span><b>下划线跟着分组走</b>：切换时用 220ms 动画过渡，不是硬跳。</span></div>
+          <div><i></i><span><b>横屏变侧栏</b>：屏幕只有 360dp 高时不再从底部顶上来，改成右侧竖栏，四组参数不挤。</span></div>
+          <div><i></i><span><b>不抢手势</b>：滑杆只截横向拖动，上下滚动列表照常。</span></div>
+        </div>
+      </div>
+      <div class="sheet reveal">
+        <div class="hh"></div>
+        <div class="top">
+          <span class="badge">PRO</span>
+          <div>
+            <div class="ttl">专业模式</div>
+            <div class="sum">1/125 s · ISO 400 · 5200K · +0.0EV · M · 3F</div>
+          </div>
+        </div>
+        <div class="tabs"><span class="on">曝光</span><span>色彩</span><span>对焦</span><span>画质</span></div>
+        <div class="prow">
+          <div class="lbl"><span>曝光补偿</span><span class="val">+0.0 EV</span></div>
+          <div class="track"><b style="width:50%"></b><u style="left:50%"></u></div>
+        </div>
+        <div class="prow">
+          <div class="lbl"><span>感光度</span><span class="val">400</span></div>
+          <div class="track"><b style="width:38%"></b><u style="left:38%"></u></div>
+        </div>
+        <div class="prow">
+          <div class="lbl"><span>快门速度</span><span class="val">1/125 s</span></div>
+          <div class="track"><b style="width:62%"></b><u style="left:62%"></u></div>
+        </div>
+        <div class="ft"><span>完整设置</span><span>复位参数</span></div>
+        <div class="ghost"></div>
+      </div>
+    </div>
+  </div>
+</section>
+
 <section id="engine">
   <div class="wrap">
     <div class="slabel reveal">02 — ENGINE</div>
@@ -337,11 +421,11 @@ footer{border-top:1px solid var(--line);padding:44px 0 60px}
     <p class="sub reveal">debug 签名，可直接侧载。首次启动需要相机与麦克风权限，拒绝麦克风只影响录像声音。</p>
 
     <div class="dlbox reveal">
-      <h3>OptiCore 1.7.0</h3>
+      <h3>OptiCore 1.7.1</h3>
       <div class="meta">APK · 3.3 MB · arm64-v8a + armeabi-v7a · 2026-12-06</div>
       <div class="dlrow">
-        <a class="btn btn-p" href="https://aka.doubaocdn.com/s/3RFftrSHdV">下载 APK</a>
-        <a class="btn btn-g" href="https://aka.doubaocdn.com/s/iODGZNvfyi">源码包</a>
+        <a class="btn btn-p" href="https://aka.doubaocdn.com/s/REpt4HlWuU">下载 APK</a>
+        <a class="btn btn-g" href="https://aka.doubaocdn.com/s/exnRbHCaD7">源码包</a>
         <a class="btn btn-g" href="https://github.com/Maxx-EX/OptiCore" target="_blank" rel="noopener">GitHub</a>
       </div>
       <p class="note">
@@ -357,6 +441,14 @@ footer{border-top:1px solid var(--line);padding:44px 0 60px}
     <div class="slabel reveal">05 — CHANGELOG</div>
     <h2 class="reveal">更新日志</h2>
     <div class="timeline reveal">
+      <div class="ver">
+        <div class="vh"><span class="v">1.7.1</span><span class="d">2026-12-06</span></div>
+        <ul>
+          <li>专业模式独立面板：底部卡片，四组参数（曝光 / 色彩 / 对焦 / 画质），拖条直接调</li>
+          <li>下拉把手关闭，带速度判定与回弹；横屏自动改成右侧竖栏</li>
+          <li>取景顶部信息改成悬浮卡，底托改上圆角，画面不再被硬切</li>
+        </ul>
+      </div>
       <div class="ver">
         <div class="vh"><span class="v">1.7.0</span><span class="d">2026-12-06</span></div>
         <ul>
