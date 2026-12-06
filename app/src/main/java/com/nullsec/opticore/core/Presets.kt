@@ -8,6 +8,8 @@ data class Preset(val id: Int, val label: String, val code: String)
 object Presets {
     val all = listOf(
         Preset(0, "中性", "NEUTRAL"),
+        Preset(13, "日出", "SUNRISE"),
+        Preset(14, "日落", "SUNSET"),
         Preset(1, "波特拉 400", "PORTRA"),
         Preset(2, "超级维纳斯", "SUPERIA"),
         Preset(3, "黑白 ACROS", "ACROS"),
@@ -29,6 +31,27 @@ object Presets {
         cache.getOrPut(id) { Native.bakePreset(id, 33) }
 
     fun labelOf(id: Int): String = all.firstOrNull { it.id == id }?.label ?: "自定义"
+
+    /**
+     * 场景预设的"专属配置"：不止一条 LUT，还带一组与之配套的成片参数。
+     * 金色时刻的片子好看不好看，一半在色，一半在影调——暗部提一点、饱和度收一点，
+     * 天空才不会烧穿，地面也不会黑成一块。
+     */
+    data class Tune(
+        val sat: Float,
+        val con: Float,
+        val temp: Float,
+        val vig: Float,
+        val shadow: Float,
+        val denoise: Float,
+        val sharpen: Float
+    )
+
+    fun tuneOf(id: Int): Tune? = when (id) {
+        13 -> Tune(1.07f, 0.04f, 0.05f, 0.10f, 0.12f, 0.28f, 0.62f)  // 日出：柔、空气感
+        14 -> Tune(1.13f, 0.09f, 0.09f, 0.17f, 0.07f, 0.30f, 0.58f)  // 日落：浓、冷暖分离
+        else -> null
+    }
 }
 
 /**

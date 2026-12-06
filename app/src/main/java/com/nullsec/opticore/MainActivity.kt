@@ -1103,8 +1103,24 @@ class MainActivity : Activity() {
                         presetId = p.id
                         customLut = null
                         applyPreset()
+                        // 日出/日落带整套影调：LUT 负责色，这里负责反差、暗部、饱和与柔化。
+                        Presets.tuneOf(p.id)?.let { t ->
+                            stillSat = t.sat
+                            stillCon = t.con
+                            stillTemp = t.temp
+                            vig = t.vig
+                            shadow = t.shadow
+                            denoise = t.denoise
+                            stillSharpen = t.sharpen
+                            preview.saturation = stillSat
+                            preview.contrast = stillCon
+                            preview.temp = stillTemp
+                            preview.vignette = vig
+                            applyLook()
+                        }
                         rebuildPanel()
-                        toast("色调：" + p.label)
+                        toast(if (Presets.tuneOf(p.id) != null) "场景：" + p.label + " · 专属配置"
+                              else "色调：" + p.label)
                     }
                     paintToggle(cv, customLut == null && presetId == p.id)
                     addView(cv)

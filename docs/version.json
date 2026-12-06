@@ -1,15 +1,14 @@
 {
-  "versionCode": 50,
-  "versionName": "1.26.0",
+  "versionCode": 51,
+  "versionName": "1.27.0",
   "date": "2026-12-06",
-  "size": "3.5 MB",
-  "apk": "https://aka.doubaocdn.com/s/IVc5F1fctD",
+  "size": "3.4 MB",
+  "apk": "https://aka.doubaocdn.com/s/3pSRu7HMil",
   "notes": [
-    "设置面板整段重写：改为清空重建，彻底断掉菜单被追加成两套的根因",
-    "删除 wrapPanelRows 事后拆装，每一行建的时候就套好横向滚动",
-    "远景解析再提：细纹理带加权，远景纹理 1.04×→1.29×（低反差远景 1.38×）",
-    "硬边过冲不变，平坦区噪声仅 +0.15 级",
-    "面板段序固定：外观/画幅/人像/色调/画质/多帧/取景辅助/稳定性/关于"
+    "日出 / 日落专属场景预设：LUT + 影调整套配置",
+    "分离调色：高光偏金、暗部偏青，纯白自动退回",
+    "高光滚降改形，白色不再被压成灰",
+    "平滑渐变区抖动自适应，天空不再断带"
   ],
-  "source": "https://aka.doubaocdn.com/s/2srxs9UNxs"
+  "source": "https://aka.doubaocdn.com/s/HKGIJmj3mU"
 }

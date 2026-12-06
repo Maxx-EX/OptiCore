@@ -56,6 +56,8 @@ namespace oc {
         float contrast;     // -1..1
         float mono;         // 0..1
         float gamma;        // 0.7..1.4
+        float splitHi;      // 0..1 高光偏金（金色时刻）
+        float splitLo;      // 0..1 暗部偏青（冷暖分离）
     };
 
     // Shared look evaluator, used both by presets and by the GPU-side LUT baker.
@@ -64,9 +66,15 @@ namespace oc {
         r = r + p.shadowLift * (1.f - r);
         g = g + p.shadowLift * (1.f - g);
         b = b + p.shadowLift * (1.f - b);
-        r = r - p.highlightPull * r * r * r;
-        g = g - p.highlightPull * g * g * g;
-        b = b - p.highlightPull * b * b * b;
+        // 高光滚降用"只压肩、不动顶点"的形状：以前是减 r³，白色会被压成 0.9 灰，
+        // 整张图随之发闷。改成 r³(1−r) 归一化后，0 和 1 都不动，只在肩上收。
+        auto shoulder = [&](float v) {
+            float t = clampf(v, 0.f, 1.f);
+            return v - p.highlightPull * (t * t * t * (1.f - t)) * 9.48f;
+        };
+        r = shoulder(r);
+        g = shoulder(g);
+        b = shoulder(b);
 
         // temperature / tint (simple, monotonic, invertible-ish)
         r = clampf(r * (1.f + 0.18f * p.temp), 0.f, 2.f);
@@ -84,6 +92,28 @@ namespace oc {
         g = y + (g - y) * p.sat;
         b = y + (b - y) * p.sat;
 
+        // 分离调色：暗部往青蓝推、高光往金橙推。这是"金色时刻"的骨架——
+        // 整体加暖只会让整张图发黄，冷暖分开才有体积和空气感。
+        if (p.splitHi > 0.f || p.splitLo > 0.f) {
+            const float y0 = clampf(luma709(r, g, b), 0.f, 1.f);
+            // 接近纯白的地方要把调色收回来：太阳本体、云的高光一旦被染成橙色，
+            // 整张片子就假了。0.88 以上线性退到 0。
+            const float white = clampf((y0 - 0.72f) / 0.20f, 0.f, 1.f);
+            const float hiW = p.splitHi * clampf((y0 - 0.42f) * 2.1f, 0.f, 1.f) * (1.f - white);
+            const float loW = p.splitLo * clampf(1.f - y0 * 2.3f, 0.f, 1.f);
+            // 高光：R 抬、B 收、G 微抬 —— 金橙，不往黄绿跑
+            r += hiW * 0.042f;
+            g += hiW * 0.012f;
+            b -= hiW * 0.030f;
+            // 暗部：B 抬、R 收 —— 青蓝，和暖高光互相衬
+            r -= loW * 0.022f;
+            g += loW * 0.006f;
+            b += loW * 0.034f;
+            r = clampf(r, 0.f, 1.6f);
+            g = clampf(g, 0.f, 1.6f);
+            b = clampf(b, 0.f, 1.6f);
+        }
+
         if (p.mono > 0.f) {
             float m = luma709(r, g, b);
             r = r + (m - r) * p.mono;
@@ -100,46 +130,54 @@ namespace oc {
 
     static LookParams preset_params(int id) {
         // Defaults: a clean, slightly filmic base curve.
-        LookParams p{0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 1.f};
+        LookParams p{0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 1.f, 0.f, 0.f};
         switch (id) {
             case 1: // Portra 400 — warm, lifted, gentle
-                p = {0.035f, 0.06f, 0.10f, -0.02f, 0.92f, -0.08f, 0.f, 1.02f};
+                p = {0.035f, 0.06f, 0.10f, -0.02f, 0.92f, -0.08f, 0.f, 1.02f, 0.f, 0.f};
                 break;
             case 2: // Superia — cool shadows, punchy greens
-                p = {0.012f, 0.03f, -0.10f, 0.05f, 1.12f, 0.12f, 0.f, 0.98f};
+                p = {0.012f, 0.03f, -0.10f, 0.05f, 1.12f, 0.12f, 0.f, 0.98f, 0.f, 0.f};
                 break;
             case 3: // Acros — mono, deep
-                p = {0.02f, 0.05f, 0.f, 0.f, 0.f, 0.18f, 1.f, 1.04f};
+                p = {0.02f, 0.05f, 0.f, 0.f, 0.f, 0.18f, 1.f, 1.04f, 0.f, 0.f};
                 break;
             case 4: // Teal & Orange — cinema
-                p = {0.02f, 0.10f, 0.14f, -0.03f, 1.05f, 0.16f, 0.f, 1.f};
+                p = {0.02f, 0.10f, 0.14f, -0.03f, 1.05f, 0.16f, 0.f, 1.f, 0.f, 0.f};
                 break;
             case 5: // Fade — matte, low contrast
-                p = {0.10f, 0.02f, 0.02f, 0.02f, 0.82f, -0.18f, 0.f, 1.06f};
+                p = {0.10f, 0.02f, 0.02f, 0.02f, 0.82f, -0.18f, 0.f, 1.06f, 0.f, 0.f};
                 break;
             case 6: // Vivid — clean, saturated
-                p = {0.f, 0.f, 0.f, 0.f, 1.35f, 0.20f, 0.f, 0.96f};
+                p = {0.f, 0.f, 0.f, 0.f, 1.35f, 0.20f, 0.f, 0.96f, 0.f, 0.f};
                 break;
             case 7: // Night — shadow lift, blue protection
-                p = {0.06f, 0.14f, -0.05f, 0.f, 0.90f, 0.02f, 0.f, 1.08f};
+                p = {0.06f, 0.14f, -0.05f, 0.f, 0.90f, 0.02f, 0.f, 1.08f, 0.f, 0.f};
                 break;
             case 8: // Portrait — 低反差、holds highlights, skin 不被推饱和
-                p = {0.045f, 0.16f, 0.035f, 0.015f, 1.03f, -0.06f, 0.f, 0.99f};
+                p = {0.045f, 0.16f, 0.035f, 0.015f, 1.03f, -0.06f, 0.f, 0.99f, 0.f, 0.f};
                 break;
             case 9: // Object — 静物/物体：饱和度与局部反差推高，色相不动
-                p = {0.015f, 0.07f, 0.015f, 0.f, 1.26f, 0.14f, 0.f, 1.0f};
+                p = {0.015f, 0.07f, 0.015f, 0.f, 1.26f, 0.14f, 0.f, 1.0f, 0.f, 0.f};
                 break;
             case 10: // Mist — 雾光灰：抬暗部、降饱和、略偏冷，雾天有层次不发死
-                p = {0.055f, 0.10f, -0.02f, 0.02f, 0.86f, -0.10f, 0.f, 1.05f};
+                p = {0.055f, 0.10f, -0.02f, 0.02f, 0.86f, -0.10f, 0.f, 1.05f, 0.f, 0.f};
                 break;
             case 11: // Urban — 冷调都市：钢铁玻璃的颜色，压暖调
-                p = {0.010f, 0.05f, -0.14f, 0.04f, 1.10f, 0.10f, 0.f, 0.98f};
+                p = {0.010f, 0.05f, -0.14f, 0.04f, 1.10f, 0.10f, 0.f, 0.98f, 0.f, 0.f};
                 break;
             case 12: // Sunlit — 暖阳胶片：暖而得体，阴影不脏
-                p = {0.030f, 0.08f, 0.16f, -0.01f, 1.02f, 0.06f, 0.f, 1.02f};
+                p = {0.030f, 0.08f, 0.16f, -0.01f, 1.02f, 0.06f, 0.f, 1.02f, 0.f, 0.f};
+                break;
+            case 13: // Sunrise — 日出：粉金天空，暗部留一点冷的空气感
+                p = {0.030f, 0.10f, 0.10f, 0.02f, 1.08f, 0.02f, 0.f, 1.00f,
+                     0.75f, 0.55f};
+                break;
+            case 14: // Sunset — 日落：橙红更浓，暗部压青做冷暖分离
+                p = {0.015f, 0.08f, 0.20f, 0.06f, 1.16f, 0.10f, 0.f, 0.99f,
+                     1.00f, 0.85f};
                 break;
             default: // Neutral
-                p = {0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 1.f};
+                p = {0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 1.f, 0.f, 0.f};
                 break;
         }
         return p;
@@ -1261,8 +1299,18 @@ namespace oc {
                 nb = clampf(nb, 0.f, 1.f);
                 if (luma.empty() == false) luma[(size_t) y * w + x] = luma709(nr, ng, nb);
 
-                // 三个通道共用同一次抖动偏移，色带一起断，彩色边上不会散出彩噪
-                const float dv = dither1(x, y, 0x5bd1e995u);
+                // 三个通道共用同一次抖动偏移，色带一起断，彩色边上不会散出彩噪。
+                // 平滑区（渐变天空、落日晕圈）梯度本来就小于 1 级，±0.62 LSB 压不住断带，
+                // 这里对左右上和当前像素亮度几乎相等的像素把抖动放大到 1.36 LSB——
+                // 只影响本来就没有细节的地方，纹理区一律按原幅度走。
+                float flatBoost = 1.f;
+                if (x > 0 && y > 0 && !luma.empty()) {
+                    const float lc = luma[(size_t) y * w + x];
+                    const float ll = luma[(size_t) y * w + x - 1];
+                    const float lu = luma[(size_t) (y - 1) * w + x];
+                    if (fabsf(lc - ll) < 0.0045f && fabsf(lc - lu) < 0.0045f) flatBoost = 2.2f;
+                }
+                const float dv = dither1(x, y, 0x5bd1e995u) * flatBoost;
                 drow[x * 4 + 0] = (uint8_t) clampf(srgb_encode(nr) * 255.f + 0.5f + dv, 0.f, 255.f);
                 drow[x * 4 + 1] = (uint8_t) clampf(srgb_encode(ng) * 255.f + 0.5f + dv, 0.f, 255.f);
                 drow[x * 4 + 2] = (uint8_t) clampf(srgb_encode(nb) * 255.f + 0.5f + dv, 0.f, 255.f);
@@ -2201,6 +2249,85 @@ namespace oc {
         }
     }
 
+    // 亮度降噪：只在"局部几乎均匀"的地方动。
+    // 色度那边是 3×3 双边，亮度一律不动——因为一动就把远处的细纹理一起抹了。
+    // 但小底在 ISO 400 以上，亮度噪点会在天空、墙面、雾里堆成一片脏点，
+    // 这些地方结构本来就没有，全部抹平最好；而纹理区局部标准差本来就大，
+    // 用阈值把它们整体排除，纹理一根不动。
+    // 噪声估计：全图水平相邻差的中位数。median|x(i+1)-x(i)| ≈ 0.6745·√2·σ，
+    // 于是 σ ≈ 1.0486·median。采样步长 3，13MP 只跑 150 万次比较，1ms 级。
+    float estimate_noise(const uint8_t *rgba, int w, int h) {
+        std::vector<uint16_t> d;
+        d.reserve((size_t) (w / 3) * (h / 3));
+        for (int y = 0; y < h; y += 3) {
+            const uint8_t *row = rgba + (size_t) y * w * 4;
+            for (int x = 0; x + 1 < w; x += 3) {
+                const int a = (int) row[x * 4] + row[x * 4 + 1] + row[x * 4 + 2];
+                const int b = (int) row[(x + 1) * 4] + row[(x + 1) * 4 + 1] + row[(x + 1) * 4 + 2];
+                d.push_back((uint16_t) std::abs(a - b));
+            }
+        }
+        if (d.empty()) return 0.f;
+        const size_t mid = d.size() / 2;
+        std::nth_element(d.begin(), d.begin() + mid, d.end());
+        // 三通道之和的差，再除以 3 折回单通道量级
+        return (float) d[mid] / 3.f * 1.0486f / 255.f;
+    }
+
+    // 亮度降噪：只在"局部几乎均匀"的地方动。
+    // 色度那边是 3×3 双边，亮度一律不动——一动就把远处的细纹理一起抹了。
+    // 但小底在 ISO 400 以上，亮度噪点会在天空、墙面、雾里堆成一片脏点，
+    // 这些地方结构本来就没有，抹平最好；有结构的地方整块放过，纹理一根不动。
+    // 判定阈值不写死，按本帧实测噪声给（2 倍 σ），ISO 越高放行越多，
+    // 低 ISO 时几乎不触发。
+    void denoise_luma(uint8_t *rgba, int w, int h, float k, float noise) {
+        if (k <= 0.001f || w < 5 || h < 5 || noise < 0.004f) return;
+        std::vector<uint8_t> src((size_t) w * h * 4);
+        std::memcpy(src.data(), rgba, src.size());
+        const float flatThr = noise * (1.2f + 0.6f * k);   // 1.2σ–1.8σ
+        const float sig = noise * (0.9f + 0.7f * k);
+        const float inv2s2 = 1.f / (2.f * sig * sig);
+        const int R = k > 0.5f ? 3 : 2;
+        for (int y = 0; y < h; ++y) {
+            const int y0 = y > 0 ? y - 1 : 0, y1 = y + 1 < h ? y + 1 : h - 1;
+            uint8_t *orow = rgba + (size_t) y * w * 4;
+            for (int x = 0; x < w; ++x) {
+                const uint8_t *p = src.data() + ((size_t) y * w + x) * 4;
+                const float pl = (0.299f * p[0] + 0.587f * p[1] + 0.114f * p[2]) * (1.f / 255.f);
+                float m = 0.f, m2 = 0.f;
+                for (int yy = y0; yy <= y1; ++yy) {
+                    const uint8_t *row = src.data() + (size_t) yy * w * 4;
+                    for (int xx = (x > 0 ? x - 1 : 0); xx <= (x + 1 < w ? x + 1 : w - 1); ++xx) {
+                        const uint8_t *q = row + (size_t) xx * 4;
+                        const float l = (0.299f * q[0] + 0.587f * q[1] + 0.114f * q[2]) * (1.f / 255.f);
+                        m += l; m2 += l * l;
+                    }
+                }
+                m /= 9.f; m2 /= 9.f;
+                const float sd = std::sqrt(std::max(0.f, m2 - m * m));
+                if (sd > flatThr) continue;   // 有结构，整块放过
+                float sl = 0.f, sw = 0.f;
+                for (int yy = std::max(0, y - R); yy <= std::min(h - 1, y + R); ++yy) {
+                    const uint8_t *row = src.data() + (size_t) yy * w * 4;
+                    for (int xx = std::max(0, x - R); xx <= std::min(w - 1, x + R); ++xx) {
+                        const uint8_t *q = row + (size_t) xx * 4;
+                        const float l = (0.299f * q[0] + 0.587f * q[1] + 0.114f * q[2]) * (1.f / 255.f);
+                        const float d = l - pl;
+                        const float wgt = expf(-d * d * inv2s2);
+                        sl += l * wgt; sw += wgt;
+                    }
+                }
+                if (sw < 1e-6f) continue;
+                const int dl = (int) std::lround((sl / sw - pl) * 255.f * k);
+                if (dl == 0) continue;
+                int rr = p[0] + dl, gg = p[1] + dl, bb = p[2] + dl;
+                orow[x * 4 + 0] = (uint8_t) (rr < 0 ? 0 : (rr > 255 ? 255 : rr));
+                orow[x * 4 + 1] = (uint8_t) (gg < 0 ? 0 : (gg > 255 ? 255 : gg));
+                orow[x * 4 + 2] = (uint8_t) (bb < 0 ? 0 : (bb > 255 ? 255 : bb));
+            }
+        }
+    }
+
     bool denoise_apply(uint8_t *rgba, int w, int h, float strength) {
         std::lock_guard<std::mutex> lock(gLock);
         if (!rgba || strength <= 0.001f) return false;
@@ -2209,6 +2336,7 @@ namespace oc {
         const float sigma = 0.012f + 0.075f * k;
         denoise_pass(rgba, w, h, sigma);
         if (k > 0.6f) denoise_pass(rgba, w, h, sigma);
+        denoise_luma(rgba, w, h, k, estimate_noise(rgba, w, h));
         return true;
     }
 
