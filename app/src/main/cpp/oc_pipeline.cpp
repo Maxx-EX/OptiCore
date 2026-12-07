@@ -2341,10 +2341,13 @@ namespace oc {
                         }
                     }
                 }
-                box_mean_1(cr, cw, chh, 2, scr);
-                box_mean_1(cb, cw, chh, 2, scb);
+                // 半径跟噪声走：色噪在低码值处常是亮噪的两三倍，半幅上 r=2 只抵
+                // 半幅 5×5（原幅 10×10），σ 大了不够用；r=3/4 分别是原幅 15×15/20×20。
+                const int rc = sigN > 0.016f ? 4 : (sigN > 0.009f ? 3 : 2);
+                box_mean_1(cr, cw, chh, rc, scr);
+                box_mean_1(cb, cw, chh, rc, scb);
                 const float thrC = (2.2f * sigN + 0.004f) * 255.f;
-                const float kC = clampf(tp.denoise, 0.f, 1.f) * 0.88f;
+                const float kC = clampf(tp.denoise, 0.f, 1.f) * 0.90f;
                 for (int y = 1; y < h - 1; ++y) {
                     uint8_t *row = rgba + (size_t) y * w * 4;
                     const int cy = y >> 1;

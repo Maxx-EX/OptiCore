@@ -23,6 +23,22 @@ static float lin_sigma(float iso) {
     return std::sqrt(a * 0.18f + b);
 }
 
+// 彩色颗粒：只用 R−G 的一阶差分，亮度噪声不参与，量的是"花"而不是"脏"
+static double chroma_grain(const std::vector<unsigned char> &v, int W, int H) {
+    double m = 0, m2 = 0; int n = 0;
+    for (int y = H / 4; y < 3 * H / 4; ++y)
+        for (int x = W / 4; x < 3 * W / 4; ++x) {
+            const size_t i = ((size_t) y * W + x) * 4;
+            const double c = (double) v[i] - v[i + 1];
+            const size_t a = ((size_t) y * W + x - 1) * 4, b = ((size_t) y * W + x + 1) * 4;
+            const double nb = (((double) v[a] - v[a + 1]) + ((double) v[b] - v[b + 1])) / 2.0;
+            const double lap = c - nb;
+            m += lap; m2 += lap * lap; n++;
+        }
+    m /= n;
+    return std::sqrt(m2 / n - m * m);
+}
+
 static double grain(const std::vector<unsigned char> &v, int W, int H) {
     double m = 0, m2 = 0; int n = 0;
     for (int y = H / 4; y < 3 * H / 4; ++y)
@@ -44,13 +60,22 @@ static double grain(const std::vector<unsigned char> &v, int W, int H) {
 
 // 平坦灰 + 颗粒，返回成片
 static std::vector<unsigned char> run_case(int W, int H, float iso, float denoise,
-                                           float sharpen, float level, unsigned seed, double *out) {
+                                           float sharpen, float level, unsigned seed,
+                                           double *out, double *outc) {
     std::mt19937 rng(seed);
     std::normal_distribution<float> g(0.f, 1.f);
     const float sig = lin_sigma(iso);
     std::vector<unsigned char> y((size_t) W * H);
-    const int uw = W / 2, uh = H / 2;
+    const int uw = (W + 1) / 2, uh = (H + 1) / 2;
     std::vector<unsigned char> uv((size_t) uw * uh * 2, 128);
+    // 色噪按实测比例给：手机 RAW 的色噪在低码值处常是亮噪的两三倍，
+    // 这里取 2.5 倍，量"花"的时候不能只给亮噪。
+    for (size_t i = 0; i < (size_t) uw * uh; ++i) {
+        const float n1 = sig * g(rng) * 2.4f * 2.5f;
+        const float n2 = sig * g(rng) * 2.4f * 2.5f;
+        uv[i] = (unsigned char) clampf(128.f + n1 * 255.f, 0.f, 255.f);
+        uv[(size_t) uw * uh + i] = (unsigned char) clampf(128.f + n2 * 255.f, 0.f, 255.f);
+    }
     for (int y0 = 0; y0 < H; ++y0)
         for (int x = 0; x < W; ++x) {
             float v = level + sig * g(rng) * 2.4f;   // 2.4：把线性 σ 折算到显示域观察
@@ -72,15 +97,18 @@ static std::vector<unsigned char> run_case(int W, int H, float iso, float denois
     double sum = 0;
     for (int i = 0; i < W * H; ++i) sum += img[i * 4];
     *out = grain(img, W, H);
+    *outc = chroma_grain(img, W, H);
     return img;
 }
 
 int main() {
     const int W = 1280, H = 960;
-    printf("%-6s %10s %10s %8s\n", "ISO", "颗粒RMS", "原始RMS", "降幅");
+    printf("%-6s %9s %9s %6s %16s\n", "ISO", "颗粒RMS", "原始RMS", "降幅", "彩色颗粒 无/有降噪");
     for (float iso : {100.f, 200.f, 400.f, 800.f, 1600.f, 3200.f}) {
-        double out = 0;
-        run_case(W, H, iso, 0.65f, 0.55f, 0.42f, 11, &out);
+        double out = 0, outc = 0;
+                double o0 = 0, c0 = 0;
+        run_case(W, H, iso, 0.0f, 0.55f, 0.42f, 11, &o0, &c0);
+        run_case(W, H, iso, 0.65f, 0.55f, 0.42f, 11, &out, &outc);
 
         // 同一颗随机种子重造输入，量"没进管线之前"的颗粒
         std::mt19937 rng(11);
@@ -94,7 +122,7 @@ int main() {
             plain[i * 4 + 3] = 255;
         }
         const double in = grain(plain, W, H);
-        printf("%-6.0f %10.2f %10.2f %7.0f%%\n", iso, out, in, 100 * (1 - out / in));
+        printf("%-6.0f %10.2f %10.2f %7.0f%% %7.2f→%5.2f\n", iso, out, in, 100 * (1 - out / in), c0, outc);
     }
     return 0;
 }

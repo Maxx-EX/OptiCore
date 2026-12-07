@@ -1,16 +1,15 @@
 {
-  "versionCode": 66,
-  "versionName": "1.37.3",
+  "versionCode": 67,
+  "versionName": "1.37.4",
   "date": "2026-12-07",
-  "size": 3640242,
+  "size": 3640290,
   "sizeText": "3.5 MB",
-  "apk": "https://aka.doubaocdn.com/s/VzdS22FkOa",
-  "source": "https://aka.doubaocdn.com/s/K7SokOwBSo",
+  "apk": "https://aka.doubaocdn.com/s/rs4GfxUnOL",
+  "source": "https://aka.doubaocdn.com/s/KUVZynJAPr",
   "notes": [
-    "阴雨天自动识别：平光/偏蓝/低彩度三条投票，彩度高于 0.40 直接否决（蓝天不再误判）",
-    "雨天档 饱和 1.00 / 对比 0.06 / 冷暖 +0.04 / 清晰度 0.10：补立体、不推饱和、拉回灰蓝、治湿雾",
-    "场景统计与测光共用同一次直方图遍历，预览无额外读取像素",
-    "修自动档清晰度遗留：一处仍写 0.12，现统一读 stillCla",
-    "沿用 1.37.2 的平场复抹：中灰颗粒降幅 27%→44%（ISO200）、37%→58%（ISO800）"
+    "色度降噪半径跟噪声走（半幅 r=2/3/4），ISO800 彩色颗粒 32.16→12.63、ISO200 23.04→7.45",
+    "改半径前后色边逐像素对比一致（8px 过渡来自 4:2:0，不是降噪摊宽的）",
+    "颗粒台补色噪注入（亮噪 2.5 倍），此前的彩色颗粒读数 0.00 属于台子太干净",
+    "沿用 1.37.2 平场复抹与 1.37.3 雨天自动识别"
   ]
 }
