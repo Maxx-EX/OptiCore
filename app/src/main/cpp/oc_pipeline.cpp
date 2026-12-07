@@ -1758,9 +1758,11 @@ namespace oc {
         // 只按 sharpen 分配的话，锐化关掉时降噪也一起失效（实测色度 σ 从 1.0 回弹到 5.6）。
         if (tp.sharpen > 0.01f || tp.denoise > 0.01f) luma.resize((size_t) w * h);
 
-        for (int y = 0; y < h; ++y) {
+        // 一行一套完整变换，抽成 lambda 才能按"行带"并行。多线程的唯一障碍是
+        // 抖动幅度要看上一行的输出亮度：每带第一行的上邻属于上一带，所以那一行
+        // 在这里单独再算一遍（只取亮度，不写像素），代价是每带一行。
+        auto do_row = [&](int y, const float *upRow, uint8_t *drow, float *lumOut) {
             const uint16_t *srow = linear + (size_t) y * w * 3;
-            uint8_t *drow = rgba + (size_t) y * w * 4;
             for (int x = 0; x < w; ++x) {
                 float r = srow[x * 3 + 0] * inv * tp.gains[0];
                 float g = srow[x * 3 + 1] * inv * tp.gains[1];
@@ -2014,17 +2016,18 @@ namespace oc {
                 nr = clampf(nr, 0.f, 1.f);
                 ng = clampf(ng, 0.f, 1.f);
                 nb = clampf(nb, 0.f, 1.f);
-                if (luma.empty() == false) luma[(size_t) y * w + x] = luma709(nr, ng, nb);
+                if (lumOut) lumOut[x] = luma709(nr, ng, nb);
+                else if (luma.empty() == false) luma[(size_t) y * w + x] = luma709(nr, ng, nb);
 
                 // 三个通道共用同一次抖动偏移，色带一起断，彩色边上不会散出彩噪。
                 // 平滑区（渐变天空、落日晕圈）梯度本来就小于 1 级，±0.62 LSB 压不住断带，
                 // 这里对左右上和当前像素亮度几乎相等的像素把抖动放大到 1.36 LSB——
                 // 只影响本来就没有细节的地方，纹理区一律按原幅度走。
                 float flatBoost = 1.f;
-                if (x > 0 && y > 0 && !luma.empty()) {
+                if (x > 0 && upRow && !luma.empty()) {
                     const float lc = luma[(size_t) y * w + x];
                     const float ll = luma[(size_t) y * w + x - 1];
-                    const float lu = luma[(size_t) (y - 1) * w + x];
+                    const float lu = upRow[x];
                     if (fabsf(lc - ll) < 0.0045f && fabsf(lc - lu) < 0.0045f) flatBoost = 2.2f;
                 }
                 const float dv = dither1(x, y, 0x5bd1e995u) * flatBoost;
@@ -2033,6 +2036,25 @@ namespace oc {
                 drow[x * 4 + 2] = (uint8_t) clampf(srgb_encode(nb) * 255.f + 0.5f + dv, 0.f, 255.f);
                 drow[x * 4 + 3] = 255;
             }
+        };
+        {
+            const int cparts = oc_worker_count(w * h);
+            oc_parallel_lines(h, cparts, [&](int y0, int y1) {
+                std::vector<float> upBuf;
+                std::vector<uint8_t> scratch;
+                const float *up = nullptr;
+                if (y0 > 0 && !luma.empty()) {
+                    // 本带第一行的上邻：独立算一遍，只要亮度
+                    upBuf.assign((size_t) w, 0.f);
+                    scratch.assign((size_t) w * 4, 0);
+                    do_row(y0 - 1, nullptr, scratch.data(), upBuf.data());
+                    up = upBuf.data();
+                }
+                for (int y = y0; y < y1; ++y) {
+                    do_row(y, up, rgba + (size_t) y * w * 4, nullptr);
+                    if (!luma.empty()) up = luma.data() + (size_t) y * w;
+                }
+            });
         }
 
         STAGE("color+tonemap+8bit");
