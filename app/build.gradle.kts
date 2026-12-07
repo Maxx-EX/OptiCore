@@ -20,8 +20,8 @@ android {
         applicationId = "com.nullsec.opticore"
         minSdk = 29
         targetSdk = 33
-        versionCode = 59
-        versionName = "1.34.1"
+        versionCode = 60
+        versionName = "1.35.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")

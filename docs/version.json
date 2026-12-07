@@ -1,15 +1,15 @@
 {
-  "versionCode": 59,
-  "versionName": "1.34.1",
+  "versionCode": 60,
+  "versionName": "1.35.0",
   "date": "2026-12-07",
-  "size": "3.5 MB",
-  "apk": "https://aka.doubaocdn.com/s/9Tx2F6eM22",
+  "size": "3.4 MB",
+  "apk": "https://aka.doubaocdn.com/s/SmTVEOiPWI",
   "notes": [
-    "堆栈的帧数按真实进累加器的帧计数，坏帧不再白吃名额（连续坏 3 次才放弃）",
-    "堆栈分配失败时第一帧直接降级出片，不再白等后面三帧",
-    "回调加收尾门，最后一帧不会同时触发\"继续\"和\"出片\"",
-    "半分辨率亮度引导降噪实测反而慢 375ms（成本在搬运不在滤波），已回退",
-    "公式手册补第 18 章（21 页）"
+    "13MP 夜景单帧从 6.71s 降到 5.14s：夜间降噪与盒式均值改行/列带多线程（2 核实测 -23%）",
+    "带内加法次序与单线程完全相同，回归台 12 项数值一字未变",
+    "色彩主循环保持单线程：抖动的平坦判据要读上一行输出亮度，切了就要串行或改判据",
+    "线程数封 4、4MP 以下不起线程；native 侧无异常，起线程条件必须确定能起",
+    "公式手册第 19 章：线程该切在哪一段（22 页）"
   ],
-  "source": "https://aka.doubaocdn.com/s/JaY2ZYwOCw"
+  "source": "https://aka.doubaocdn.com/s/PKSTfioj7U"
 }

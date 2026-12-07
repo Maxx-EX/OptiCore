@@ -10,6 +10,8 @@
 #include <chrono>
 #include <cstdlib>
 #include <mutex>
+#include <thread>
+#include <algorithm>
 #include <vector>
 
 #if defined(__ARM_NEON)
@@ -348,33 +350,73 @@ namespace oc {
     // 直接抬曲线会把高光一起推爆、还会在明暗交界留一圈光晕。这里只压"基底"：
     // base 用 1/4 分辨率大核盒式模糊拿（只含低频），每像素乘 base^(−p)，p 随强度。
     // 因为增益只依赖低频，边缘两侧的增益几乎一样，不会出现描边式光晕。
+    // 大图上每个像素要走六遍盒式平均，单线程就是 13M 像素 × 12 次带宽往返，
+    // 时间全花在等内存。切行/列带最省事：两条轴上的滑动和彼此独立，不用锁，
+    // 也不会出现浮点累加顺序不一致（同一带内的加法次序和单线程完全相同）。
+    static int oc_worker_count(int nElem) {
+        // 小于 4MP 起线程不值：调度 + 唤醒比省下的还多。天玑 700 是 2+6，
+        // 只用 4 个已经能把内存带宽喂满，再多只是互相抢缓存。
+        if (nElem < 4000000) return 1;
+        // OC_WORKERS 只给台架用（1 就是单线程基线），产品里不设这个变量
+        if (const char *e = std::getenv("OC_WORKERS")) {
+            const int v = std::atoi(e);
+            if (v >= 1 && v <= 8) return v;
+        }
+        int hw = (int) std::thread::hardware_concurrency();
+        if (hw < 2) return 1;
+        return hw > 4 ? 4 : hw;
+    }
+
+    template <typename Fn>
+    static void oc_parallel_lines(int n, int parts, Fn fn) {
+        if (parts <= 1 || n < parts * 8) { fn(0, n); return; }
+        const int chunk = (n + parts - 1) / parts;
+        std::vector<std::thread> th;
+        for (int p = 1; p < parts; ++p) {
+            const int b = p * chunk;
+            const int e = std::min(n, b + chunk);
+            if (b >= e) break;
+            th.emplace_back([&fn, b, e] { fn(b, e); });
+        }
+        fn(0, std::min(n, chunk));
+        for (auto &t : th) t.join();
+    }
+
     // 单通道盒式均值（可分离滑动和），引导滤波与透射率精化共用
     static void box_mean_1(const std::vector<float> &src, int w, int h, int r,
                            std::vector<float> &dst) {
         dst.assign(src.size(), 0.f);
         std::vector<float> tmp(src.size(), 0.f);
-        for (int y = 0; y < h; ++y) {
-            float acc = 0.f;
-            int cnt = 0;
-            for (int x = 0; x <= r && x < w; ++x) { acc += src[(size_t) y * w + x]; cnt++; }
-            for (int x = 0; x < w; ++x) {
-                tmp[(size_t) y * w + x] = acc / (float) cnt;
-                const int add = x + r + 1, sub = x - r;
-                if (add < w) { acc += src[(size_t) y * w + add]; cnt++; }
-                if (sub >= 0) { acc -= src[(size_t) y * w + sub]; cnt--; }
+        const int parts = oc_worker_count(w * h);
+        oc_parallel_lines(h, parts, [&](int y0, int y1) {
+            for (int y = y0; y < y1; ++y) {
+                const float *sr = src.data() + (size_t) y * w;
+                float *tr = tmp.data() + (size_t) y * w;
+                float acc = 0.f;
+                int cnt = 0;
+                for (int x = 0; x <= r && x < w; ++x) { acc += sr[x]; cnt++; }
+                for (int x = 0; x < w; ++x) {
+                    tr[x] = acc / (float) cnt;
+                    const int add = x + r + 1, sub = x - r;
+                    if (add < w) { acc += sr[add]; cnt++; }
+                    if (sub >= 0) { acc -= sr[sub]; cnt--; }
+                }
             }
-        }
-        for (int x = 0; x < w; ++x) {
-            float acc = 0.f;
-            int cnt = 0;
-            for (int y = 0; y <= r && y < h; ++y) { acc += tmp[(size_t) y * w + x]; cnt++; }
-            for (int y = 0; y < h; ++y) {
-                dst[(size_t) y * w + x] = acc / (float) cnt;
-                const int add = y + r + 1, sub = y - r;
-                if (add < h) { acc += tmp[(size_t) add * w + x]; cnt++; }
-                if (sub >= 0) { acc -= tmp[(size_t) sub * w + x]; cnt--; }
+        });
+        // 纵向那一遍按列切：每条列在自己的带里是连续访问，切行带反而会跨步。
+        oc_parallel_lines(w, parts, [&](int x0, int x1) {
+            for (int x = x0; x < x1; ++x) {
+                float acc = 0.f;
+                int cnt = 0;
+                for (int y = 0; y <= r && y < h; ++y) { acc += tmp[(size_t) y * w + x]; cnt++; }
+                for (int y = 0; y < h; ++y) {
+                    dst[(size_t) y * w + x] = acc / (float) cnt;
+                    const int add = y + r + 1, sub = y - r;
+                    if (add < h) { acc += tmp[(size_t) add * w + x]; cnt++; }
+                    if (sub >= 0) { acc -= tmp[(size_t) sub * w + x]; cnt--; }
+                }
             }
-        }
+        });
     }
 
     static void build_base_luma(const uint16_t *linear, int w, int h, const OcTail &tp,
@@ -1303,9 +1345,11 @@ namespace oc {
         const float tau = 0.045f;
         auto lum = [](const float *p) { return 0.2126f * p[0] + 0.7152f * p[1] + 0.0722f * p[2]; };
 
+        const int parts = oc_worker_count(w * h);
         for (int pass = 0; pass < passes; ++pass) {
-            // 横向 a -> t
-            for (int y = 0; y < h; ++y) {
+            // 横向 a -> t（每行独立：读 a 写 t，互不重叠）
+            oc_parallel_lines(h, parts, [&](int y0, int y1) {
+            for (int y = y0; y < y1; ++y) {
                 for (int x = 0; x < w; ++x) {
                     const float *c = &a[((size_t) y * w + x) * 3];
                     float *o = &t[((size_t) y * w + x) * 3];
@@ -1333,8 +1377,10 @@ namespace oc {
                     o[2] = c[2] + (sb / ws - c[2]) * k;
                 }
             }
-            // 纵向 t -> a
-            for (int y = 0; y < h; ++y) {
+            });
+            // 纵向 t -> a（t 已整幅算完，各带只碰自己的行）
+            oc_parallel_lines(h, parts, [&](int y0, int y1) {
+            for (int y = y0; y < y1; ++y) {
                 for (int x = 0; x < w; ++x) {
                     const float *c = &t[((size_t) y * w + x) * 3];
                     float *dst = &a[((size_t) y * w + x) * 3];
@@ -1360,10 +1406,11 @@ namespace oc {
                     dst[2] = c[2] + (sb / ws - c[2]) * k;
                 }
             }
+            });
         }
-
         // 第三级：极平的暗区再做一次 ±4 像素稀疏平均（9 点），只补天空、幕布、大墙面。
-        for (int y = 0; y < h; ++y) {
+        oc_parallel_lines(h, parts, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
             for (int x = 0; x < w; ++x) {
                 const float *c = &a[((size_t) y * w + x) * 3];
                 const float Lc = lum(c);
@@ -1400,6 +1447,7 @@ namespace oc {
                 lin[((size_t) y * w + x) * 3 + 2] = (uint16_t) clampf(o2 * 65535.f, 0.f, 65535.f);
             }
         }
+        });
     }
 
     static void run_tail(uint16_t *linear, int w, int h, const OcTail &tp,
