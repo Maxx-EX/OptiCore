@@ -8,18 +8,39 @@
 #include <vector>
 #include <cmath>
 #include <cstdlib>
+#include <algorithm>
 using namespace oc;
 
 static void stats(const char *tag, const uint8_t *rgba, int w, int h) {
-    long sum = 0; int mn = 255, mx = 0; long dark = 0; long bad = 0;
+    long sum = 0; int mn = 255, mx = 0; long dark = 0;
+    std::vector<uint8_t> lum((size_t)w*h);
+    double satSum = 0;
     for (int i = 0; i < w * h; ++i) {
         int r = rgba[i*4], g = rgba[i*4+1], b = rgba[i*4+2];
         int l = (r*3 + g*6 + b) / 10;
+        lum[i] = (uint8_t)l;
         sum += l; if (l < mn) mn = l; if (l > mx) mx = l; if (l < 8) dark++;
+        int hi = r > g ? (r > b ? r : b) : (g > b ? g : b);
+        int lo = r < g ? (r < b ? r : b) : (g < b ? g : b);
+        if (hi > 3) satSum += (double)(hi - lo) / hi;
     }
+    std::sort(lum.begin(), lum.end());
+    const int p1 = lum[(size_t)(w*h) * 1 / 100];
+    const size_t s95 = (size_t)(w*h) * 95 / 100;
+    // 饱和度 95 分位：重排太贵，改用直方图近似（0.01 一档）
+    int hist[101] = {0};
+    for (int i = 0; i < w * h; ++i) {
+        int r = rgba[i*4], g = rgba[i*4+1], b = rgba[i*4+2];
+        int hi = r > g ? (r > b ? r : b) : (g > b ? g : b);
+        int lo = r < g ? (r < b ? r : b) : (g < b ? g : b);
+        if (hi > 3) hist[(int)((double)(hi - lo) * 100 / hi)]++;
+    }
+    int acc = 0, sat95 = 0;
+    for (int i = 0; i <= 100; ++i) { acc += hist[i]; if (acc >= (int)s95) { sat95 = i; break; } }
     double n = (double)(w*h);
-    printf("%-22s mean=%6.1f min=%3d max=%3d darkR=%.3f\n", tag, sum/n, mn, mx, dark/n);
-    (void)bad;
+    printf("%-22s mean=%6.1f min=%3d p1=%3d max=%3d darkR=%.3f sat95=%.2f\n",
+           tag, sum/n, mn, p1, mx, dark/n, sat95 / 100.0);
+    (void)satSum;
 }
 
 int main() {
@@ -53,6 +74,7 @@ int main() {
         {"单帧 去雾重",     0.80f, 0.f, 0.3f, 400.f},
         {"单帧 高ISO降噪",   0.f,  0.f, 0.9f, 3200.f},
         {"单帧 全开",       0.80f, 0.7f, 0.9f, 3200.f},
+        {"阴天 户外",       0.75f, 0.2f, 0.35f, 200.f},
     };
     for (auto &c : cases) {
         OcTail t = tp;

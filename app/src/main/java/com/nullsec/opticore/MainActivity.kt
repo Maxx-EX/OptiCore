@@ -162,10 +162,13 @@ class MainActivity : Activity() {
         sceneSkin = sceneSkin * 0.82f + v * 0.18f
         if (!adaptive || manualMode || mode == Mode.PORTRAIT) return
         val human = sceneSkin > 0.10f
-        val sat = if (human) 0.97f else 1.10f
-        val con = if (human) -0.03f else 0.05f
+        // 1.37.1：物体档从 1.10/0.05/0.12 收到 1.04/0.02/0.09。
+        // 阴天实拍里"物体档"把灰天空与蓝屋顶一起推向高饱和高对比，
+        // 与去雾叠加就是那张霓虹图；自动档不该替用户做这么大的风格化。
+        val sat = if (human) 0.97f else 1.04f
+        val con = if (human) -0.03f else 0.02f
         val tmp = if (human) 0.035f else 0f
-        val cla = if (human) 0.02f else 0.12f
+        val cla = if (human) 0.02f else 0.09f
         if (abs(sat - preview.saturation) > 0.004f) preview.saturation = sat
         if (abs(con - preview.contrast) > 0.004f) preview.contrast = con
         if (abs(tmp - preview.temp) > 0.004f) preview.temp = tmp

@@ -3357,7 +3357,11 @@ namespace oc {
         std::vector<float>().swap(sCb);
         std::vector<float>().swap(sCr);
 
-        for (int y = 0; y < h; ++y) {
+        // 逐行独立，直接按行带并行：13MP 上单线程 632ms，四线程能砍掉六成。
+        // 每个线程只写自己那一带的行，读的是相邻行（opencv 式共享读），没有写冲突。
+        const int pparts = oc_worker_count(w * h);
+        oc_parallel_lines(h, pparts, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
             uint8_t *row = rgba + (size_t) y * w * 4;
             const float sy = (y + 0.5f) * 0.5f - 0.25f;
             for (int x = 0; x < w; ++x) {
@@ -3398,6 +3402,7 @@ namespace oc {
                 row[x * 4 + 2] = (uint8_t) clampf(bb, 0.f, 255.f);
             }
         }
+        });
         return true;
     }
 
