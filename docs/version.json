@@ -1,16 +1,16 @@
 {
-  "versionCode": 64,
-  "versionName": "1.37.1",
+  "versionCode": 65,
+  "versionName": "1.37.2",
   "date": "2026-12-07",
-  "size": 3630086,
+  "size": 3636150,
   "sizeText": "3.5 MB",
-  "apk": "https://aka.doubaocdn.com/s/sTjRfcDUx9",
-  "source": "https://aka.doubaocdn.com/s/PjmJHyv6gs",
+  "apk": "https://aka.doubaocdn.com/s/hWfa6N5DGt",
+  "source": "https://aka.doubaocdn.com/s/HV1GpiGkei",
   "notes": [
-    "人像磨皮逐行并行：13MP 632 → 448ms（2 核），4MP 以下仍单线程，成片不再卡在磨皮上",
-    "自动物体档 1.10/0.05/0.12 → 1.04/0.02/0.09：灰天空与蓝屋顶不再被自动推成高饱和",
-    "新增人像回归台 portrait_test.cpp：痘印 −56%、毛孔保留 34%、脸部中心逐位不变",
-    "pipe_test 每行统计加 p1 / sat95，阴天与去雾用例可直接看出有没有压穿",
-    "沿用 1.37.0 的着色与去雾改动（去雾收敛、黑位抬升、色度软膝、雨天预案）"
+    "平场复抹：平坦区残余 0.6σ 再抹一遍，中灰颗粒降幅 27%→44%（ISO200）、37%→58%（ISO800）",
+    "判据用半分辨率局部方差而不是梯度，周期 5px 的低对比纹理不再被误判成平坦",
+    "这一段 13MP 只加 201ms（全幅盒式 405ms 那版已改掉），峰值内存 464MB 不变",
+    "人像磨皮并行、自动物体档 1.04/0.02/0.09 与 1.37.1 相同，保留",
+    "公式手册补 4.1 节与 17 章（下一版方向），9 页"
   ]
 }

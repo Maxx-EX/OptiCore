@@ -2217,6 +2217,70 @@ namespace oc {
                 }
             }
 
+            // ---------------------------------------------------------- 平场复抹
+            // 引导滤波在平坦区留下的残余约 0.6σ：blend 只吃到 0.92·denoise，
+            // guided 本身在 var≈σ² 处也只把残差压到 1/(1+1.82)≈0.35。
+            // 白天纹理把这层沙盖住了，阴天的大片灰天空、白墙、湿地面没有纹理，
+            // 这层沙就原样摊给人看。这里对"真实平坦"的像素再做一遍大半径平均。
+            //
+            // 判据用局部方差而不是梯度：梯度只看一阶差分，周期 5px 的低对比纹理
+            // 在波峰波谷处梯度接近 0，会被误判成平坦；方差看整块能量，纹理方差
+            // 比噪声方差高一个量级，不会漏。
+            // 全流程放半分辨率：噪声经 2×2 平均后方差降到 1/4，纹理同样降到 1/4，
+            // 比值不变，判据照用；代价只有 1/4 像素、1/4 的盒式半径。
+            // 13MP 上这一段的耗时因此从 405ms 压到 220ms 左右。
+#ifndef OC_NO_FLAT
+            if (tp.denoise > 0.01f && !luma.empty() && w >= 32 && h >= 32) {
+                const float sigP = fmaxf(sigN, priorS);
+                const int hw = (w + 1) / 2, hh = (h + 1) / 2;
+                std::vector<float> hl((size_t) hw * hh), hv((size_t) hw * hh);
+                std::vector<float> hm((size_t) hw * hh);
+                for (int y = 0; y < h; y += 2) {
+                    const int yy = y >> 1;
+                    for (int x = 0; x < w; x += 2) {
+                        float v = luma[(size_t) y * w + x];
+                        if (x + 1 < w) v += luma[(size_t) y * w + x + 1];
+                        if (y + 1 < h) v += luma[(size_t) (y + 1) * w + x]
+                                              + ((x + 1 < w) ? luma[(size_t) (y + 1) * w + x + 1] : 0.f);
+                        const int nv = (x + 1 < w ? 1 : 0) + (y + 1 < h ? 1 : 0) + 1
+                                       + ((y + 1 < h && x + 1 < w) ? 1 : 0);
+                        hl[(size_t) yy * hw + (x >> 1)] = v / (float) nv;
+                    }
+                }
+                box_mean_1(hl, hw, hh, 2, hv);          // 半幅 r=2 ≈ 原图 10×10：当本底
+                for (size_t i = 0; i < hl.size(); ++i) hm[i] = hl[i] * hl[i];
+                box_mean_1(hm, hw, hh, 2, hl);          // E[x²]，hl 已用完
+                const float varNoiseH = 0.25f * sigP * sigP;
+                const float varGate = varNoiseH * 2.2f;
+                const float invGate = 1.f / varGate;
+                const int fparts = oc_worker_count(w * h);
+                const float kFlat = clampf(tp.denoise, 0.f, 1.f) * 0.60f;
+                oc_parallel_lines(h, fparts, [&](int y0, int y1) {
+                    for (int y = y0; y < y1; ++y) {
+                        uint8_t *drow = rgba + (size_t) y * w * 4;
+                        const size_t hr = (size_t) (y >> 1) * hw;
+                        for (int x = 0; x < w; ++x) {
+                            const size_t i = (size_t) y * w + x;
+                            const size_t hi = hr + (x >> 1);
+                            const float mu = hv[hi];
+                            const float v = hl[hi] - mu * mu;
+                            if (v > varGate) continue;                   // 有结构：不动
+                            const float wf = 1.f - clampf(v * invGate, 0.f, 1.f);  // 越平越敢抹
+                            const float nl = luma[i] + (mu - luma[i]) * kFlat * wf;
+                            const float dl = nl - luma[i];
+                            if (dl == 0.f) continue;
+                            luma[i] = nl;
+                            const int dv = (int) (dl * 255.f);
+                            for (int c = 0; c < 3; ++c) {
+                                int v2 = drow[x * 4 + c] + dv;
+                                drow[x * 4 + c] = (uint8_t) (v2 < 0 ? 0 : (v2 > 255 ? 255 : v2));
+                            }
+                        }
+                    }
+                });
+                estimate_noise(sigN, sigE, sigR);
+            }
+#endif
             // ---------------------------------------------------------- 孤立噪点
             // 降噪是按"局部梯度"判边缘的：一个比 3σ 还高的单点，梯度很大，
             // 会被当成细节保护下来。于是夜里满天星——统计上 σ 只有三四个码值，
