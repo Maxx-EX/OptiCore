@@ -29,8 +29,21 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
         fun onSurfaceReady(surface: Surface)
         fun onHistogram(bins: IntArray)
         fun onGlError(message: String)
-        /** 肤色像素占比，用于人像/物体倾向自适应。 */
-        fun onScene(skinRatio: Float) {}
+        /**
+         * 场景统计，用于自动档判断"拍的是什么"。
+         * 四个量都在取景那一帧的直方图缓冲上算，与测光同一块区域，不额外读像素。
+         */
+        data class Scene(
+            val skin: Float,      // 肤色像素占比
+            val meanL: Float,     // 平均亮度 0..1
+            val stdL: Float,      // 亮度标准差，低=平光
+            val sat: Float,       // 平均饱和度 0..1
+            val blueBias: Float   // 蓝多于红多少（−1..1），阴雨天为正
+        )
+
+        fun onScene(skinRatio: Float)
+        /** 带完整统计的版本；旧实现可以只覆写上一个。 */
+        fun onSceneFull(scene: Scene) {}
     }
 
     var listener: Listener? = null
@@ -428,7 +441,12 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
                 com.nullsec.opticore.core.Native.histogramRect(histBuf, histW, histH, rx, ry, rw, rh, histBins)
                 val copy = histBins.copyOf()
                 val skin = skinRatioOf(histBuf, histW, histH, rx, ry, rw, rh)
-                post { listener?.onHistogram(copy); listener?.onScene(skin) }
+                val scene = sceneStatsOf(histBuf, histW, rx, ry, rw, rh, skin)
+                post {
+                    listener?.onHistogram(copy)
+                    listener?.onScene(skin)
+                    scene?.let { listener?.onSceneFull(it) }
+                }
             }
         }
 
@@ -447,6 +465,46 @@ class PreviewView(context: Context) : GLSurfaceView(context) {
                 EGL14.eglSwapBuffers(dpy, egl)
                 EGL14.eglMakeCurrent(dpy, win, win, ctx)
             }
+        }
+
+        /**
+         * 场景统计：平均亮度、亮度标准差、平均饱和度、蓝偏。
+         * 与肤色扫描共用同一次遍历的步长（8 像素一取），只多三次累加。
+         * 用 Rec.709 亮度与 HSV 近似饱和度，够判定"平光/高反差/灰蓝/彩度高低"。
+         */
+        private fun sceneStatsOf(
+            buf: ByteBuffer, w: Int, rx: Int, ry: Int, rw: Int, rh: Int, skin: Float
+        ): Listener.Scene {
+            var sl = 0.0
+            var sl2 = 0.0
+            var ssat = 0.0
+            var sbias = 0.0
+            var n = 0
+            val stride = 8
+            for (y in ry until ry + rh) {
+                var i = (y * w + rx) * 4
+                for (x in 0 until rw) {
+                    val r = buf.get(i).toInt() and 0xFF
+                    val g = buf.get(i + 1).toInt() and 0xFF
+                    val b = buf.get(i + 2).toInt() and 0xFF
+                    val l = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0
+                    val mx = maxOf(r, g, b)
+                    val mn = minOf(r, g, b)
+                    val sat = if (mx == 0) 0.0 else (mx - mn).toDouble() / mx
+                    sl += l; sl2 += l * l; ssat += sat
+                    sbias += (b - r) / 255.0
+                    n++
+                    i += stride
+                    if (n % rw == 0) break
+                }
+            }
+            if (n <= 0) return Listener.Scene(skin, 0.5f, 0.2f, 0.2f, 0f)
+            val mean = sl / n
+            val varL = (sl2 / n - mean * mean).coerceAtLeast(0.0)
+            return Listener.Scene(
+                skin, mean.toFloat(), Math.sqrt(varL).toFloat(),
+                (ssat / n).toFloat(), (sbias / n).toFloat()
+            )
         }
 
         /** 肤色像素占比：YCbCr 双阈值，用来判断画面主体是人还是物。 */

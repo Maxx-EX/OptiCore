@@ -123,7 +123,9 @@ class MainActivity : Activity() {
     private var displayRot = 0
     private var adaptive = true
     private var sceneSkin = 0f
+    private var sceneRain = 0f
     private var stillSat = 1f
+    private var stillCla = 0.09f
     private var stillCon = 0f
     private var stillTemp = 0f
     private var photoRot = 0
@@ -165,10 +167,13 @@ class MainActivity : Activity() {
         // 1.37.1：物体档从 1.10/0.05/0.12 收到 1.04/0.02/0.09。
         // 阴天实拍里"物体档"把灰天空与蓝屋顶一起推向高饱和高对比，
         // 与去雾叠加就是那张霓虹图；自动档不该替用户做这么大的风格化。
-        val sat = if (human) 0.97f else 1.04f
-        val con = if (human) -0.03f else 0.02f
-        val tmp = if (human) 0.035f else 0f
-        val cla = if (human) 0.02f else 0.09f
+        val rain = !human && sceneRain > 0.55f
+        // 阴雨档：平光要补一点对比，但不能推饱和（蓝屋顶就是这么被推成霓虹的），
+        // 冷暖往暖侧让半格把灰蓝拉回来，清晰度加一点专门治远处那层湿雾。
+        val sat = when { human -> 0.97f; rain -> 1.00f; else -> 1.04f }
+        val con = when { human -> -0.03f; rain -> 0.06f; else -> 0.02f }
+        val tmp = when { human -> 0.035f; rain -> 0.040f; else -> 0f }
+        val cla = when { human -> 0.02f; rain -> 0.10f; else -> 0.09f }
         if (abs(sat - preview.saturation) > 0.004f) preview.saturation = sat
         if (abs(con - preview.contrast) > 0.004f) preview.contrast = con
         if (abs(tmp - preview.temp) > 0.004f) preview.temp = tmp
@@ -176,6 +181,26 @@ class MainActivity : Activity() {
         stillSat = sat
         stillCon = con
         stillTemp = tmp
+        stillCla = cla
+    }
+
+    /**
+     * 阴雨判据：平光 + 偏蓝 + 彩度低，三条同时成立才算。
+     *
+     * 单看任何一条都不行：阴天亮而不平（有云隙光）、雪天也偏蓝、
+     * 室内白炽灯彩度同样低。三条叠起来才是"下雨/落雨前的湿地"。
+     * 用 EMA 平滑 + 迟滞，避免走到树荫下就跳一档。
+     */
+    private fun classifyScene(sc: PreviewView.Listener.Scene) {
+        val flat = (1f - (sc.stdL / 0.22f)).coerceIn(0f, 1f)      // 对比越低分越高
+        val blue = ((sc.blueBias - 0.005f) / 0.06f).coerceIn(0f, 1f)
+        val dull = (1f - (sc.sat / 0.32f)).coerceIn(0f, 1f)
+        val bright = (1f - abs(sc.meanL - 0.45f) / 0.35f).coerceIn(0f, 1f)
+        // 硬门：彩度一高就不可能是雨天。蓝天/雪后晴天的 blueBias 更大，
+        // 光靠加权会把它们判成雨；雨天真正的标志是"偏蓝 + 没彩度"同时出现。
+        val gate = 1f - ((sc.sat - 0.30f) / 0.10f).coerceIn(0f, 1f)
+        val score = (flat * 0.45f + blue * 0.30f + dull * 0.18f + bright * 0.07f) * gate
+        sceneRain = sceneRain * 0.80f + score * 0.20f
     }
     private lateinit var thumb: ImageView
     private lateinit var countOverlay: TextView
@@ -1568,7 +1593,7 @@ class MainActivity : Activity() {
                 preview.saturation = stillSat
                 preview.contrast = stillCon
                 preview.temp = stillTemp
-                preview.clarity = if (adaptive && !manualMode) (if (sceneSkin > 0.10f) 0.02f else 0.12f) else 0f
+                preview.clarity = if (adaptive && !manualMode) stillCla else 0f
             }
         }
     }
@@ -1968,6 +1993,10 @@ class MainActivity : Activity() {
 
             override fun onScene(skinRatio: Float) {
                 ui.post { onSceneSample(skinRatio) }
+            }
+
+            override fun onSceneFull(scene: PreviewView.Listener.Scene) {
+                classifyScene(scene)
             }
 
             override fun onGlError(message: String) {
