@@ -47,7 +47,10 @@ object UpdateClient {
                 val o = JSONObject(body)
                 val code = o.optInt("versionCode", 0)
                 val apk = o.optString("apk", "")
-                if (code <= 0 || apk.isEmpty()) continue
+                // 1.36.0 那次线上 version.json 里 apk 字段还留着占位符，App 照样弹了更新框，
+                // 点下载才失败在 URL 解析上——用户看到的就是"远程更新不动"。
+                // 这里先把非 http 的地址挡掉，宁可当作这一面不可用。
+                if (code <= 0 || !apk.startsWith("http")) continue
                 val notes = ArrayList<String>()
                 val arr = o.optJSONArray("notes")
                 if (arr != null) for (i in 0 until arr.length()) notes.add(arr.optString(i))
@@ -55,7 +58,7 @@ object UpdateClient {
                     code,
                     o.optString("versionName", code.toString()),
                     apk,
-                    o.optLong("size", 0L),
+                    o.optLong("sizeBytes", o.optLong("size", 0L)),
                     notes,
                     o.optString("date", "")
                 )

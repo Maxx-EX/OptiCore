@@ -151,7 +151,7 @@ namespace oc {
                 p = {0.10f, 0.02f, 0.02f, 0.02f, 0.82f, -0.18f, 0.f, 1.06f, 0.f, 0.f};
                 break;
             case 6: // Vivid — clean, saturated
-                p = {0.f, 0.f, 0.f, 0.f, 1.35f, 0.20f, 0.f, 0.96f, 0.f, 0.f};
+                p = {0.f, 0.f, 0.f, 0.f, 1.16f, 0.13f, 0.f, 0.96f, 0.f, 0.f};
                 break;
             case 7: // Night — shadow lift, blue protection
                 p = {0.06f, 0.14f, -0.05f, 0.f, 0.90f, 0.02f, 0.f, 1.08f, 0.f, 0.f};
@@ -160,10 +160,10 @@ namespace oc {
                 p = {0.045f, 0.16f, 0.035f, 0.015f, 1.03f, -0.06f, 0.f, 0.99f, 0.f, 0.f};
                 break;
             case 9: // Object — 静物/物体：饱和度与局部反差推高，色相不动
-                p = {0.015f, 0.07f, 0.015f, 0.f, 1.26f, 0.14f, 0.f, 1.0f, 0.f, 0.f};
+                p = {0.015f, 0.07f, 0.015f, 0.f, 1.14f, 0.10f, 0.f, 1.0f, 0.f, 0.f};
                 break;
             case 10: // Mist — 雾光灰：抬暗部、降饱和、略偏冷，雾天有层次不发死
-                p = {0.055f, 0.10f, -0.02f, 0.02f, 0.86f, -0.10f, 0.f, 1.05f, 0.f, 0.f};
+                p = {0.042f, 0.08f, -0.02f, 0.02f, 0.90f, -0.08f, 0.f, 1.05f, 0.f, 0.f};
                 break;
             case 11: // Urban — 冷调都市：钢铁玻璃的颜色，压暖调
                 p = {0.010f, 0.05f, -0.14f, 0.04f, 1.10f, 0.10f, 0.f, 0.98f, 0.f, 0.f};
@@ -174,6 +174,9 @@ namespace oc {
             case 13: // Sunrise — 日出：粉金天空，暗部留一点冷的空气感
                 p = {0.030f, 0.10f, 0.10f, 0.02f, 1.08f, 0.02f, 0.f, 1.00f,
                      0.75f, 0.55f};
+                break;
+            case 15: // Rain — 雨天：湿面反光多、整体发灰，抬一点中间调、压蓝、护高光
+                p = {0.020f, 0.06f, -0.06f, 0.02f, 0.96f, 0.02f, 0.f, 1.03f, 0.f, 0.f};
                 break;
             case 14: // Sunset — 日落：橙红更浓，暗部压青做冷暖分离
                 p = {0.015f, 0.08f, 0.20f, 0.06f, 1.16f, 0.10f, 0.f, 0.99f,
@@ -1675,10 +1678,12 @@ namespace oc {
                 for (size_t i = 0; i < nv; ++i) meanDark += dark[i];
                 meanDark = (nv > 0) ? (meanDark / (float) nv) / std::max(hazeA, 1e-3f) : 0.35f;
                 const float density = clampf((meanDark - 0.22f) / 0.55f, 0.f, 1.f);
-                const float omega = 0.58f + 0.32f * density;   // 0.58（薄雾）→ 0.90（浓雾）
+                const float omega = 0.42f + 0.20f * density;   // 0.42（薄雾）→ 0.62（浓雾）
+                // 旧值 0.58→0.90 会把阴天真实的空气感一起刮掉：远景被抬饱和成霓虹、近景压成黑，
+                // 阴天出片忽白忽浓就是这么来的。真实的雾是光学现象，不该全清。
                 for (size_t i = 0; i < nv; ++i) {
                     float t = 1.f - omega * tp.haze * (dark[i] / hazeA);
-                    veil[i] = clampf(t, 0.30f, 1.f);
+                    veil[i] = clampf(t, 0.42f, 1.f);
                 }
                 // 3×3 取小再取均值：先把透射率压一档（去白边），再抹平块状
                 std::vector<float> tmpv(veil);
@@ -2031,9 +2036,34 @@ namespace oc {
                     if (fabsf(lc - ll) < 0.0045f && fabsf(lc - lu) < 0.0045f) flatBoost = 2.2f;
                 }
                 const float dv = dither1(x, y, 0x5bd1e995u) * flatBoost;
-                drow[x * 4 + 0] = (uint8_t) clampf(srgb_encode(nr) * 255.f + 0.5f + dv, 0.f, 255.f);
-                drow[x * 4 + 1] = (uint8_t) clampf(srgb_encode(ng) * 255.f + 0.5f + dv, 0.f, 255.f);
-                drow[x * 4 + 2] = (uint8_t) clampf(srgb_encode(nb) * 255.f + 0.5f + dv, 0.f, 255.f);
+                float vr = srgb_encode(nr), vg = srgb_encode(ng), vb = srgb_encode(nb);
+                // 黑位不压死。阴天户外的暗部（沥青、树影、铁皮背光面）本来就有细节，
+                // 直接 clamp 到 0 会把它们连成一块死黑。按亮度给 0–0.031 的抬升，
+                // 只作用在暗部四分之一；夜景只给三分之一，夜间要保黑。
+                {
+                    const float yv0 = 0.299f * vr + 0.587f * vg + 0.114f * vb;
+                    float ttt = (yv0 - 0.02f) / 0.28f;
+                    ttt = ttt < 0.f ? 0.f : (ttt > 1.f ? 1.f : ttt);
+                    const float lift = (tp.iso > 1600.f ? 0.011f : 0.031f)
+                                       * (1.f - ttt * ttt * (3.f - 2.f * ttt));
+                    vr += lift; vg += lift; vb += lift;
+                }
+                // 色度软膝：|C−Y| 超过 0.12 的部分按 1/(1+x/0.34) 收，饱和上限约 0.46
+                // （原相机同场景的 95 分位约 0.47）。低饱和区完全线性、不动色相。
+                {
+                    const float yv1 = 0.299f * vr + 0.587f * vg + 0.114f * vb;
+                    float d0 = vr - yv1, d1 = vg - yv1, d2 = vb - yv1;
+                    if (d0 > 0.12f) d0 = 0.12f + (d0 - 0.12f) / (1.f + (d0 - 0.12f) / 0.34f);
+                    else if (d0 < -0.12f) d0 = -0.12f + (d0 + 0.12f) / (1.f + (-d0 - 0.12f) / 0.34f);
+                    if (d1 > 0.12f) d1 = 0.12f + (d1 - 0.12f) / (1.f + (d1 - 0.12f) / 0.34f);
+                    else if (d1 < -0.12f) d1 = -0.12f + (d1 + 0.12f) / (1.f + (-d1 - 0.12f) / 0.34f);
+                    if (d2 > 0.12f) d2 = 0.12f + (d2 - 0.12f) / (1.f + (d2 - 0.12f) / 0.34f);
+                    else if (d2 < -0.12f) d2 = -0.12f + (d2 + 0.12f) / (1.f + (-d2 - 0.12f) / 0.34f);
+                    vr = yv1 + d0; vg = yv1 + d1; vb = yv1 + d2;
+                }
+                drow[x * 4 + 0] = (uint8_t) clampf(vr * 255.f + 0.5f + dv, 0.f, 255.f);
+                drow[x * 4 + 1] = (uint8_t) clampf(vg * 255.f + 0.5f + dv, 0.f, 255.f);
+                drow[x * 4 + 2] = (uint8_t) clampf(vb * 255.f + 0.5f + dv, 0.f, 255.f);
                 drow[x * 4 + 3] = 255;
             }
         };
@@ -2138,7 +2168,7 @@ namespace oc {
                 // σ 取"低尾"与"全量能量"折中：只信低尾会漏掉尖峰（剩下的都是满天星），
                 // 只信 RMS 又会把远处纹理当噪声一并抹平。0.55 是折中系数。
                 const float sigEps = fmaxf(sigN, 0.55f * sigR);
-                const int r = sigEps > 0.020f ? 4 : 2;
+                const int r = sigEps > 0.020f ? 4 : (sigEps > 0.011f ? 3 : 2);
                 // 缓冲复用：引导滤波要 a、b 两张图去模糊，加上均值、方差、两个结果，
                 // 原来 13MP 上会同时立着 7 张 52MB 的浮点（364MB），是整条管线的峰值。
                 // 现在让中间量互相顶替，并在一张用完就立刻还回去，压到 5 张（260MB）。
@@ -3285,70 +3315,172 @@ namespace oc {
         return chroma * luma;
     }
 
-    // 人像虚化 v2
-    // 老版本两个毛病：肤色是 0/1 硬掩膜，脸边上一圈台阶；采样只取八个环点做等权平均，
-    // 明暗两侧的点被一视同仁混进来，发丝、眼镜框这类细结构先被撕开再被抹平（块状）。
-    // 现在：软肤色 + 细节保护 + 引导滤波精化权重 + 亮度近邻加权采样。
-    // 内存：全在做半分辨率上，13MP 时峰值约 60 MB（旧版 9 点全幅采样只要 26 MB，
-    // 但这里如果按全幅开浮点缓冲会直接 300 MB，低端机必 OOM）。
+    // 人像磨皮（成片方向）——预览里那套 shader 只管取景，成片以前完全没做。
+    // 预览是 720p，镜头里毛孔本来就看不清；成片 13MP 上，痘印、色块、油光都是
+    // 5–15px 的低频，必须按真实尺度抹，否则"看不见"和"抹掉了"是两回事。
+    // 做法：全分辨率算细节，低频在 1/2 分辨率上用大核盒式拿（省 3/4 内存），
+    // 再放大回来，只把"低中频"这一段按肤色权重收掉，高频原样留着。
+    // 保护项是细节落差：眉毛、睫毛、唇线、鼻翼、发丝本来就有落差，一律不动。
+    bool beauty_apply(uint8_t *rgba, int w, int h, float strength) {
+        std::lock_guard<std::mutex> lock(gLock);
+        if (!rgba || strength <= 0.01f || w < 64 || h < 64) return false;
+        const float k0 = clampf(strength, 0.f, 1.f);
+        const int hw = (w + 1) / 2, hh = (h + 1) / 2;
+        const size_t hn = (size_t) hw * hh;
+        if (hn < 4096) return false;
+
+        std::vector<float> sY(hn), sCb(hn), sCr(hn), bY, bCb, bCr;
+        for (int y = 0; y < hh; ++y) {
+            const int y0 = std::min(h - 1, y * 2), y1 = std::min(h - 1, y0 + 1);
+            for (int x = 0; x < hw; ++x) {
+                const int x0 = std::min(w - 1, x * 2), x1 = std::min(w - 1, x0 + 1);
+                const uint8_t *p0 = rgba + ((size_t) y0 * w + x0) * 4;
+                const uint8_t *p1 = rgba + ((size_t) y0 * w + x1) * 4;
+                const uint8_t *p2 = rgba + ((size_t) y1 * w + x0) * 4;
+                const uint8_t *p3 = rgba + ((size_t) y1 * w + x1) * 4;
+                const float r = (p0[0] + p1[0] + p2[0] + p3[0]) * 0.25f;
+                const float g = (p0[1] + p1[1] + p2[1] + p3[1]) * 0.25f;
+                const float b = (p0[2] + p1[2] + p2[2] + p3[2]) * 0.25f;
+                const size_t i = (size_t) y * hw + x;
+                sY[i] = 0.299f * r + 0.587f * g + 0.114f * b;
+                sCb[i] = -0.1687f * r - 0.3313f * g + 0.5f * b + 128.f;
+                sCr[i] = 0.5f * r - 0.4187f * g - 0.0813f * b + 128.f;
+            }
+        }
+        // 半径跟图走：短边 1.2%，13MP 上约 4–5 个半幅像素（≈ 8–10 全幅像素），
+        // 正好盖住痘印与色块，又不至于把鼻影、法令纹一起推平。
+        const int rb = std::max(3, (int) std::lround(std::min(hw, hh) * 0.012f));
+        box_mean_1(sY, hw, hh, rb, bY);
+        box_mean_1(sCb, hw, hh, rb, bCb);
+        box_mean_1(sCr, hw, hh, rb, bCr);
+        std::vector<float>().swap(sY);
+        std::vector<float>().swap(sCb);
+        std::vector<float>().swap(sCr);
+
+        for (int y = 0; y < h; ++y) {
+            uint8_t *row = rgba + (size_t) y * w * 4;
+            const float sy = (y + 0.5f) * 0.5f - 0.25f;
+            for (int x = 0; x < w; ++x) {
+                const uint8_t *p = row + (size_t) x * 4;
+                const float r = p[0], g = p[1], b = p[2];
+                const float yv = 0.299f * r + 0.587f * g + 0.114f * b;
+                const float cb = -0.1687f * r - 0.3313f * g + 0.5f * b + 128.f;
+                const float cr = 0.5f * r - 0.4187f * g - 0.0813f * b + 128.f;
+                const float sx = (x + 0.5f) * 0.5f - 0.25f;
+                const float B = bilin_f(bY, hw, hh, sx, sy);
+                const float dy = yv - B;
+                // 保护项看的是"陡不陡"，不是"差多少"。眉毛、唇线、发丝是 1–3px 的陡坎，
+                // 痘印是 8–15px 的缓坡：拿大尺度落差当保护，缓坡也会被整段放过（第一版就栽在这）。
+                const int xl = x > 0 ? x - 1 : 0, xr = x < w - 1 ? x + 1 : w - 1;
+                const int yu = y > 0 ? y - 1 : 0, yd = y < h - 1 ? y + 1 : h - 1;
+                const uint8_t *pl = row + (size_t) xl * 4, *pr = row + (size_t) xr * 4;
+                const uint8_t *pu = rgba + ((size_t) yu * w + x) * 4, *pd = rgba + ((size_t) yd * w + x) * 4;
+                const float lx = std::fabs((0.299f * pr[0] + 0.587f * pr[1] + 0.114f * pr[2])
+                                         - (0.299f * pl[0] + 0.587f * pl[1] + 0.114f * pl[2]));
+                const float ly = std::fabs((0.299f * pd[0] + 0.587f * pd[1] + 0.114f * pd[2])
+                                         - (0.299f * pu[0] + 0.587f * pu[1] + 0.114f * pu[2]));
+                const float protect = smoothstep01(17.f, 46.f, lx + ly);   // 孔隙只有几级梯度，真边缘是几十上百级
+                // 亮度带：太暗是头发眉毛、太亮是反光，都不参与
+                const float band = smoothstep01(0.22f, 0.30f, yv / 255.f) * (1.f - smoothstep01(0.82f, 0.92f, yv / 255.f));
+                const float skin = skin_prob(r / 255.f, g / 255.f, b / 255.f);
+                const float kk = std::min(1.f, k0 * 1.25f) * skin * band * (1.f - protect);  // 0.4 档也有明显效果，1.0 收得住
+                if (kk <= 0.004f) continue;
+                const float Bcb = bilin_f(bCb, hw, hh, sx, sy);
+                const float Bcr = bilin_f(bCr, hw, hh, sx, sy);
+                const float ny = yv - dy * kk * 0.90f;
+                const float ncb = cb - (cb - Bcb) * kk * 0.70f;
+                const float ncr = cr - (cr - Bcr) * kk * 0.70f;
+                const float rr = ny + 1.402f * (ncr - 128.f);
+                const float gg = ny - 0.344f * (ncb - 128.f) - 0.714f * (ncr - 128.f);
+                const float bb = ny + 1.772f * (ncb - 128.f);
+                row[x * 4 + 0] = (uint8_t) clampf(rr, 0.f, 255.f);
+                row[x * 4 + 1] = (uint8_t) clampf(gg, 0.f, 255.f);
+                row[x * 4 + 2] = (uint8_t) clampf(bb, 0.f, 255.f);
+            }
+        }
+        return true;
+    }
+
+    // 人像虚化 v3
+    // 旧版三个毛病：①权重图固定 1/4 分辨率，13MP 上一格 4px，发丝只有 1–2px，
+    // 插值后权重变成一条 4px 宽的带，出片就是"块状"；②16 个环点从整幅图上取，
+    // 前景像素被一起平均进背景，主体边缘必然拖一圈灰边；③点采样稀疏，
+    // 亮处留笔触、斜边留星芒。
+    // 现在：掩膜按图给 1/2 或 1/3 分辨率 + 引导滤波；背景用 α 归一化卷积
+    // （只在背景像素上取平均，前景一像素都不许渗进来）；两遍盒式近似高斯，
+    // 亮点自然摊成柔斑，不再有笔触。
     bool bokeh_apply(uint8_t *rgba, int w, int h, float strength) {
         std::lock_guard<std::mutex> lock(gLock);
         if (!rgba || strength <= 0.001f || w < 32 || h < 32) return false;
         const float k = strength > 1.f ? 1.f : strength;
+        // 半径是短边的 0.25%–1.35%，跟真实镜头的弥散圆一样随开孔线性长。
         int R = (int) std::lround((double) std::min(w, h) * (0.0025 + 0.011 * k));
         if (R < 3) R = 3;
-        int Rd = (int) std::lround(R * 0.62);
-        if (Rd < 2) Rd = 2;
 
         std::vector<uint8_t> src((size_t) w * h * 4);
         std::memcpy(src.data(), rgba, src.size());
 
-        // 权重图放 1/4 分辨率：13MP 时半幅浮点阵一开九份就 117 MB，
-        // 低端机（4 GB）上跟成片缓冲撞一起容易崩。1/4 幅是 29 MB，
-        // 反正这层要过引导滤波再双线性放大，肉眼看不出块。
-        const int S = 4;
-        const int hw = std::max(8, w / S), hh = std::max(8, h / S);
-        std::vector<float> a((size_t) hw * hh), g((size_t) hw * hh), base;
+        const int S = ((long long) w * h <= 6000000LL) ? 2 : 3;
+        const int hw = (w + S - 1) / S, hh = (h + S - 1) / S;
+        const size_t hn = (size_t) hw * hh;
+        if (hn < 64) return false;
+
+        // 掩膜：块平均的亮度 + 肤色概率 + 细节保护
+        std::vector<float> a(hn), g(hn), base;
         for (int y = 0; y < hh; ++y) {
             for (int x = 0; x < hw; ++x) {
-                const int sx = std::min(w - 1, x * S), sy = std::min(h - 1, y * S);
-                const uint8_t *p = src.data() + ((size_t) sy * w + sx) * 4;
-                g[(size_t) y * hw + x] =
-                        (0.299f * p[0] + 0.587f * p[1] + 0.114f * p[2]) * (1.f / 255.f);
+                float sr = 0, sg = 0, sb = 0, sc = 0;
+                const int y1 = std::min(h, (y + 1) * S), x1 = std::min(w, (x + 1) * S);
+                for (int sy = y * S; sy < y1; ++sy) {
+                    const uint8_t *row = src.data() + (size_t) sy * w * 4;
+                    for (int sx = x * S; sx < x1; ++sx) {
+                        const uint8_t *p = row + (size_t) sx * 4;
+                        sr += p[0]; sg += p[1]; sb += p[2]; sc += 1.f;
+                    }
+                }
+                const size_t i = (size_t) y * hw + x;
+                const float nr = sr / sc, ng = sg / sc, nb = sb / sc;
+                g[i] = (0.299f * nr + 0.587f * ng + 0.114f * nb) * (1.f / 255.f);
+                const float sp = skin_prob(nr / 255.f, ng / 255.f, nb / 255.f);
+                // 先存肤色概率，等拿到细节图再合并（省一个数组）
+                a[i] = sp;
             }
         }
-        // 细节图：|亮度 − 大核低频|，发丝、边缘、字这类细结构给一个"别糊我"的保护权重
         const int rHalf = std::max(2, R / S);
         box_mean_1(g, hw, hh, rHalf, base);
+        // 细节保护只能长在"人"这一圈上。旧版把纹理保护铺满全图，
+        // 结果背景本身的花纹把 alpha 压到 0.1，虚化等于没做（背景高频一点没降）。
+        // 先把肤色掩膜膨胀成一圈"主体带"，只在带内才认细结构。
+        std::vector<float> sd;
+        {
+            const int rs = std::max(4, (int) std::lround(std::min(hw, hh) * 0.035));
+            box_mean_1(a, hw, hh, rs, sd);
+        }
         for (size_t i = 0; i < a.size(); ++i) {
+            const float subject = smoothstep01(0.03f, 0.16f, sd[i]);
             const float det = std::fabs(g[i] - base[i]);
-            const float protect = 0.85f * smoothstep01(0.045f, 0.130f, det);
-            // 肤色概率只有 RGB 可用，回到原图上取一次（每两像素取一次，够）
-            const size_t sx = std::min((size_t) w - 1, (i % hw) * S);
-            const size_t sy = std::min((size_t) h - 1, (i / hw) * S);
-            const uint8_t *p = src.data() + (sy * w + sx) * 4;
-            const float sp = skin_prob(p[0] / 255.f, p[1] / 255.f, p[2] / 255.f);
-            const float keep = sp > protect ? sp : protect;
+            const float protect = 0.85f * subject * smoothstep01(0.030f, 0.100f, det);
+            const float keep = a[i] > protect ? a[i] : protect;
             a[i] = k * (1.f - keep);
         }
         std::vector<float>().swap(base);
+        std::vector<float>().swap(sd);
 
-        // 引导滤波精化（r=4, eps=0.0025）：平坦处权重被抹匀，刀切边跟着亮度边走。
-        // 中间结果用完就换出，13MP 下不能让十个半幅浮点数组同时在世。
+        // 引导滤波精化：平坦处抹匀，真正的前后景分界跟着亮度边走
         {
             const int r = 3;
             const float eps = 0.0025f;
             std::vector<float> mI, mP, mII, mIP;
             box_mean_1(g, hw, hh, r, mI);
             box_mean_1(a, hw, hh, r, mP);
-            std::vector<float> tmp((size_t) hw * hh);
-            for (size_t i = 0; i < tmp.size(); ++i) tmp[i] = g[i] * g[i];
+            std::vector<float> tmp(hn);
+            for (size_t i = 0; i < hn; ++i) tmp[i] = g[i] * g[i];
             box_mean_1(tmp, hw, hh, r, mII);
-            for (size_t i = 0; i < tmp.size(); ++i) tmp[i] = g[i] * a[i];
+            for (size_t i = 0; i < hn; ++i) tmp[i] = g[i] * a[i];
             box_mean_1(tmp, hw, hh, r, mIP);
             std::vector<float>().swap(tmp);
-            std::vector<float> va((size_t) hw * hh), vb((size_t) hw * hh);
-            for (size_t i = 0; i < va.size(); ++i) {
+            std::vector<float> va(hn), vb(hn);
+            for (size_t i = 0; i < hn; ++i) {
                 const float var = mII[i] - mI[i] * mI[i];
                 const float cov = mIP[i] - mI[i] * mP[i];
                 va[i] = cov / (var + eps);
@@ -3362,7 +3494,7 @@ namespace oc {
             box_mean_1(vb, hw, hh, r, mB);
             std::vector<float>().swap(va);
             std::vector<float>().swap(vb);
-            for (size_t i = 0; i < a.size(); ++i) {
+            for (size_t i = 0; i < hn; ++i) {
                 float v = mA[i] * g[i] + mB[i];
                 a[i] = v < 0.f ? 0.f : (v > k ? k : v);
             }
@@ -3371,6 +3503,38 @@ namespace oc {
             std::vector<float>().swap(mI);
         }
         std::vector<float>().swap(g);
+
+        // 背景卷积：分子带颜色 × 背景权重，分母单独卷一遍。
+        // 权重为 0 的前景像素在除回来时被抹掉，主体的亮边不会渗进背景。
+        std::vector<float> nr(hn), ng(hn), nb(hn), nw(hn);
+        for (int y = 0; y < hh; ++y) {
+            for (int x = 0; x < hw; ++x) {
+                float sr = 0, sg = 0, sb = 0, sc = 0;
+                const int y1 = std::min(h, (y + 1) * S), x1 = std::min(w, (x + 1) * S);
+                for (int sy = y * S; sy < y1; ++sy) {
+                    const uint8_t *row = src.data() + (size_t) sy * w * 4;
+                    for (int sx = x * S; sx < x1; ++sx) {
+                        const uint8_t *p = row + (size_t) sx * 4;
+                        sr += p[0]; sg += p[1]; sb += p[2]; sc += 1.f;
+                    }
+                }
+                const size_t i = (size_t) y * hw + x;
+                // 背景权重：前景越强越不参与。留 0.03 的下限，避免纯前景处除零。
+                const float bw = clampf(1.f - a[i], 0.03f, 1.f);
+                nr[i] = sr / sc * bw;
+                ng[i] = sg / sc * bw;
+                nb[i] = sb / sc * bw;
+                nw[i] = bw;
+            }
+        }
+        const int rb = std::max(1, (int) std::lround(R / (double) S * 0.80));
+        std::vector<float> t(hn);
+        for (int pass = 0; pass < 2; ++pass) {
+            box_mean_1(nr, hw, hh, rb, t); std::vector<float>().swap(nr); nr.swap(t);
+            box_mean_1(ng, hw, hh, rb, t); std::vector<float>().swap(ng); ng.swap(t);
+            box_mean_1(nb, hw, hh, rb, t); std::vector<float>().swap(nb); nb.swap(t);
+            box_mean_1(nw, hw, hh, rb, t); std::vector<float>().swap(nw); nw.swap(t);
+        }
 
         auto alpha_at = [&](int x, int y) -> float {
             const float inv_s = 1.f / (float) S;
@@ -3384,52 +3548,34 @@ namespace oc {
             const float a01 = a[(size_t) y1 * hw + x0], a11 = a[(size_t) y1 * hw + x1];
             return (a00 * (1 - tx) + a10 * tx) * (1 - ty) + (a01 * (1 - tx) + a11 * tx) * ty;
         };
+        auto bg_at = [&](const std::vector<float> &v, int x, int y) -> float {
+            const float inv_s = 1.f / (float) S;
+            const float fx = (x + 0.5f) * inv_s - 0.5f, fy = (y + 0.5f) * inv_s - 0.5f;
+            int x0 = (int) std::floor(fx), y0 = (int) std::floor(fy);
+            const float tx = fx - x0, ty = fy - y0;
+            if (x0 < 0) x0 = 0;
+            if (y0 < 0) y0 = 0;
+            const int x1 = std::min(hw - 1, x0 + 1), y1 = std::min(hh - 1, y0 + 1);
+            const float v00 = v[(size_t) y0 * hw + x0], v10 = v[(size_t) y0 * hw + x1];
+            const float v01 = v[(size_t) y1 * hw + x0], v11 = v[(size_t) y1 * hw + x1];
+            return (v00 * (1 - tx) + v10 * tx) * (1 - ty) + (v01 * (1 - tx) + v11 * tx) * ty;
+        };
 
         for (int y = 0; y < h; ++y) {
             uint8_t *orow = rgba + (size_t) y * w * 4;
-            const int yc0 = std::max(0, y - R), yc1 = std::min(h - 1, y + R);
-            const int yd0 = std::max(0, y - Rd), yd1 = std::min(h - 1, y + Rd);
             for (int x = 0; x < w; ++x) {
                 const float mw = alpha_at(x, y);
                 if (mw <= 0.004f) continue;
                 const uint8_t *p = src.data() + ((size_t) y * w + x) * 4;
-                const float yl = (0.299f * p[0] + 0.587f * p[1] + 0.114f * p[2]) * (1.f / 255.f);
-                float ar = 0, ag = 0, ab = 0, aw = 0;
-                // 两环十二点：近环权重高一点，模糊盘更圆，斜边不留星芒
-                for (int ring = 0; ring < 2; ++ring) {
-                    const int rr = ring == 0 ? Rd : R;
-                    const float rw = ring == 0 ? 1.35f : 1.f;
-                    for (int t = 0; t < 6; ++t) {
-                        const float ang = (float) t * 1.04719755f + (ring ? 0.5236f : 0.f);
-                        int sx = x + (int) std::lround(std::cos(ang) * rr);
-                        int sy = y + (int) std::lround(std::sin(ang) * rr);
-                        if (sx < 0) sx = 0; else if (sx >= w) sx = w - 1;
-                        if (sy < 0) sy = 0; else if (sy >= h) sy = h - 1;
-                        const uint8_t *q = src.data() + ((size_t) sy * w + sx) * 4;
-                        const float d = std::fabs(
-                                (0.299f * q[0] + 0.587f * q[1] + 0.114f * q[2]) * (1.f / 255.f) - yl);
-                        const float wgt = rw / (1.f + 14.f * d);
-                        ar += q[0] * wgt; ag += q[1] * wgt; ab += q[2] * wgt; aw += wgt;
-                    }
-                }
-                const uint8_t *qs[4] = {
-                        src.data() + ((size_t) y * w + std::max(0, x - R)) * 4,
-                        src.data() + ((size_t) y * w + std::min(w - 1, x + R)) * 4,
-                        src.data() + ((size_t) yc0 * w + x) * 4,
-                        src.data() + ((size_t) yc1 * w + x) * 4
-                };
-                for (int i = 0; i < 4; ++i) {
-                    const float d = std::fabs(
-                            (0.299f * qs[i][0] + 0.587f * qs[i][1] + 0.114f * qs[i][2]) * (1.f / 255.f) - yl);
-                    const float wgt = 0.55f / (1.f + 14.f * d);
-                    ar += qs[i][0] * wgt; ag += qs[i][1] * wgt; ab += qs[i][2] * wgt; aw += wgt;
-                }
-                ar += p[0] * 1.6f; ag += p[1] * 1.6f; ab += p[2] * 1.6f; aw += 1.6f;
-                if (aw <= 0.0001f) continue;
-                const float inv = 1.f / aw;
-                orow[x * 4 + 0] = (uint8_t) (p[0] + (ar * inv - p[0]) * mw);
-                orow[x * 4 + 1] = (uint8_t) (p[1] + (ag * inv - p[1]) * mw);
-                orow[x * 4 + 2] = (uint8_t) (p[2] + (ab * inv - p[2]) * mw);
+                const float den = bg_at(nw, x, y);
+                if (den <= 0.05f) continue;
+                const float inv = 1.f / den;
+                const float br = bg_at(nr, x, y) * inv;
+                const float bg = bg_at(ng, x, y) * inv;
+                const float bb = bg_at(nb, x, y) * inv;
+                orow[x * 4 + 0] = (uint8_t) clampf(p[0] + (br - p[0]) * mw, 0.f, 255.f);
+                orow[x * 4 + 1] = (uint8_t) clampf(p[1] + (bg - p[1]) * mw, 0.f, 255.f);
+                orow[x * 4 + 2] = (uint8_t) clampf(p[2] + (bb - p[2]) * mw, 0.f, 255.f);
             }
         }
         return true;

@@ -1531,6 +1531,7 @@ class MainActivity : Activity() {
                 preview.vignette = vig
                 preview.bokeh = bokeh
                 controller?.bokeh = bokeh
+                controller?.beauty = beauty
                 preview.saturation = 1.02f + 0.03f * skinWarm
                 preview.contrast = -0.02f
                 preview.temp = 0.02f + 0.03f * skinWarm
@@ -1545,6 +1546,7 @@ class MainActivity : Activity() {
                 preview.vignette = 0f
                 preview.bokeh = 0f
                 controller?.bokeh = 0f
+                controller?.beauty = 0f      // 录像的美颜烘在视频里，成片别再来一遍
                 preview.saturation = stillSat
                 preview.contrast = stillCon
                 preview.temp = stillTemp
@@ -1558,6 +1560,7 @@ class MainActivity : Activity() {
                 preview.vignette = 0f
                 preview.bokeh = 0f
                 controller?.bokeh = 0f
+                controller?.beauty = beauty  // 与取景器一致：标准/专业也认这个档位
                 preview.skinWarm = 0f
                 preview.saturation = stillSat
                 preview.contrast = stillCon

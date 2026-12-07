@@ -60,6 +60,8 @@ object Native {
 
     external fun denoise(rgba: ByteBuffer, width: Int, height: Int, strength: Float): Boolean
 
+    external fun beauty(rgba: ByteBuffer, width: Int, height: Int, strength: Float): Boolean
+
     external fun bokeh(rgba: ByteBuffer, width: Int, height: Int, strength: Float): Boolean
 
     external fun hdrBegin(width: Int, height: Int)

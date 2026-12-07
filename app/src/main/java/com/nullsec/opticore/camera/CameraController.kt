@@ -98,6 +98,8 @@ class CameraController(private val ctx: Context) {
     var hdr = false
     /** 人像虚化强度 0..1，成片在原生层按肤色掩膜糊背景。 */
     var bokeh = 0f
+    /** 人像强度：成片磨皮用，和取景器的 shader 是两个数（预览只负责"看见"） */
+    var beauty = 0f
     /** 色度降噪强度 0..1，成片在原生层做亮度引导的 3×3 色度平均。 */
     var denoise = 0f
     /** 阴影提亮 0..1（base-detail 局部映射）。 */
@@ -1138,8 +1140,16 @@ class CameraController(private val ctx: Context) {
         ccm: FloatArray, gains: FloatArray,
         onDone: (String) -> Unit, onFail: (String) -> Unit
     ) {
-        // 顺序有讲究：先降噪再虚化，否则噪点会被圆盘采样摊成一片彩色雾。
+        // 顺序有讲究：先进管线降噪 → 再磨皮 → 最后虚化。
+        // 磨皮放在虚化前，是因为虚化会把背景摊开，肤色掩膜在原始分辨率上判得最准；
+        // 反过来的话，脸上会先被圆盘采样混进背景色，再去磨就磨成一团。
         // 两者都只作用于 8 位 RGBA 预览成片，DNG 走的是另一条线性缓存，不受影响。
+        if (beauty > 0.005f) {
+            // 大图先降到"够用"的强度：13MP 上 0.4 和 0.6 肉眼差不太多，
+            // 但半径跟着短边走，图越大半径越大，强度要收着给。
+            val sc = if (w * h > 8_000_000) 0.85f else 1f
+            runCatching { Native.beauty(out, w, h, (beauty * sc).coerceIn(0f, 1f)) }
+        }
         if (bokeh > 0.001f) runCatching { Native.bokeh(out, w, h, bokeh) }
         runCatching { frameLooksBroken(out, w, h) }.getOrNull()?.let {
             onFail("成片异常（$it），已丢弃，请重拍")
