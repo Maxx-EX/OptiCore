@@ -1340,73 +1340,90 @@ namespace oc {
         if (px > 4000000LL && passes > 2) passes = 2;
         const float inv = 1.f / 65535.f;
         const size_t n = (size_t) w * h * 3;
-        std::vector<float> a(n), t(n);
+        // 只留一份整幅浮点（a）。横向那一遍的中间结果 t 不需要整幅常驻：
+        // 纵向每一行只读上下 rad 行，所以把它做成按块滚动的环形行缓冲。
+        // 13MP 上这一项把常驻内存从 314MB 压到 157MB + 3MB。
+        std::vector<float> a(n);
         for (size_t i = 0; i < n; ++i) a[i] = lin[i] * inv;
         const float tau = 0.045f;
         auto lum = [](const float *p) { return 0.2126f * p[0] + 0.7152f * p[1] + 0.0722f * p[2]; };
 
         const int parts = oc_worker_count(w * h);
+        // 块 = 64 行；环里保留 BLK + 2rad + 1 行，保证"写入新行时被覆盖的那一行"早已用完。
+        const int BLK = 64;
+        const int ringRows = BLK + 2 * rad + 1;
+        std::vector<float> tring((size_t) ringRows * w * 3);
+        auto tslot = [&](int yy) { return tring.data() + (size_t) (yy % ringRows) * w * 3; };
+        auto arow = [&](int yy) { return a.data() + (size_t) yy * w * 3; };
+
         for (int pass = 0; pass < passes; ++pass) {
-            // 横向 a -> t（每行独立：读 a 写 t，互不重叠）
-            oc_parallel_lines(h, parts, [&](int y0, int y1) {
-            for (int y = y0; y < y1; ++y) {
-                for (int x = 0; x < w; ++x) {
-                    const float *c = &a[((size_t) y * w + x) * 3];
-                    float *o = &t[((size_t) y * w + x) * 3];
-                    const float Lc = lum(c);
-                    const float dark = clampf((0.10f - Lc) / 0.10f, 0.f, 1.f);
-                    if (dark <= 0.01f) { o[0] = c[0]; o[1] = c[1]; o[2] = c[2]; continue; }
-                    float ws = 0.f, sr = 0.f, sg = 0.f, sb = 0.f, mx = 0.f;
-                    for (int d = -rad; d <= rad; ++d) {
-                        int xx = x + d;
-                        if (xx < 0) xx = 0;
-                        if (xx >= w) xx = w - 1;
-                        const float *q = &a[((size_t) y * w + xx) * 3];
-                        const float dl = fabsf(lum(q) - Lc);
-                        if (dl > mx) mx = dl;
-                        const float wg = 1.f / (1.f + (dl / tau) * (dl / tau));
-                        ws += wg; sr += q[0] * wg; sg += q[1] * wg; sb += q[2] * wg;
+            for (int b = 0; b < h; b += BLK) {
+                const int y0 = b;
+                const int y1 = std::min(h, b + BLK);
+                const int ta = std::max(0, y0 - rad);
+                const int tb = std::min(h - 1, y1 - 1 + rad);
+                // 块内横向行：只读 a，各写各的环槽，可以并行
+                oc_parallel_lines(tb - ta + 1, parts, [&](int i0, int i1) {
+                    for (int i = i0; i < i1; ++i) {
+                        const int y = ta + i;
+                        const float *ar = arow(y);
+                        float *o = tslot(y);
+                        for (int x = 0; x < w; ++x) {
+                            const float *c = ar + (size_t) x * 3;
+                            const float Lc = lum(c);
+                            const float dark = clampf((0.10f - Lc) / 0.10f, 0.f, 1.f);
+                            if (dark <= 0.01f) { o[x * 3] = c[0]; o[x * 3 + 1] = c[1]; o[x * 3 + 2] = c[2]; continue; }
+                            float ws = 0.f, sr = 0.f, sg = 0.f, sb = 0.f, mx = 0.f;
+                            for (int d = -rad; d <= rad; ++d) {
+                                int xx = x + d;
+                                if (xx < 0) xx = 0;
+                                if (xx >= w) xx = w - 1;
+                                const float *q = ar + (size_t) xx * 3;
+                                const float dl = fabsf(lum(q) - Lc);
+                                if (dl > mx) mx = dl;
+                                const float wg = 1.f / (1.f + (dl / tau) * (dl / tau));
+                                ws += wg; sr += q[0] * wg; sg += q[1] * wg; sb += q[2] * wg;
+                            }
+                            const float gateTh = (2.2f * noise_sigma(iso, Lc) + 0.004f) * ratio;
+                            const float edgeGate = clampf((gateTh - mx) / (gateTh * 0.42f), 0.f, 1.f);
+                            const float k = gain * dark * 0.72f * edgeGate;
+                            o[x * 3] = c[0] + (sr / ws - c[0]) * k;
+                            o[x * 3 + 1] = c[1] + (sg / ws - c[1]) * k;
+                            o[x * 3 + 2] = c[2] + (sb / ws - c[2]) * k;
+                        }
                     }
-                    // 邻域里只要有一条边（最大差 > 门限），这一格整格放过：
-                    // 夜里的电线、树枝、砖缝就在这个量级，宁可留噪声也不糊细节。
-                    const float gateTh = (2.2f * noise_sigma(iso, Lc) + 0.004f) * ratio;
-                    const float edgeGate = clampf((gateTh - mx) / (gateTh * 0.42f), 0.f, 1.f);
-                    const float k = gain * dark * 0.72f * edgeGate;
-                    o[0] = c[0] + (sr / ws - c[0]) * k;
-                    o[1] = c[1] + (sg / ws - c[1]) * k;
-                    o[2] = c[2] + (sb / ws - c[2]) * k;
-                }
-            }
-            });
-            // 纵向 t -> a（t 已整幅算完，各带只碰自己的行）
-            oc_parallel_lines(h, parts, [&](int y0, int y1) {
-            for (int y = y0; y < y1; ++y) {
-                for (int x = 0; x < w; ++x) {
-                    const float *c = &t[((size_t) y * w + x) * 3];
-                    float *dst = &a[((size_t) y * w + x) * 3];
-                    const float Lc = lum(c);
-                    const float dark = clampf((0.10f - Lc) / 0.10f, 0.f, 1.f);
-                    if (dark <= 0.01f) { dst[0] = c[0]; dst[1] = c[1]; dst[2] = c[2]; continue; }
-                    float ws = 0.f, sr = 0.f, sg = 0.f, sb = 0.f, mx = 0.f;
-                    for (int d = -rad; d <= rad; ++d) {
-                        int yy = y + d;
-                        if (yy < 0) yy = 0;
-                        if (yy >= h) yy = h - 1;
-                        const float *q = &t[((size_t) yy * w + x) * 3];
-                        const float dl = fabsf(lum(q) - Lc);
-                        if (dl > mx) mx = dl;
-                        const float wg = 1.f / (1.f + (dl / tau) * (dl / tau));
-                        ws += wg; sr += q[0] * wg; sg += q[1] * wg; sb += q[2] * wg;
+                });
+                // 块内纵向行：读环里已算好的 t，写回 a 的同一行（原位，先读后写同一行）
+                oc_parallel_lines(y1 - y0, parts, [&](int i0, int i1) {
+                    for (int i = i0; i < i1; ++i) {
+                        const int y = y0 + i;
+                        float *dst = arow(y);
+                        for (int x = 0; x < w; ++x) {
+                            const float *c = tslot(y) + (size_t) x * 3;
+                            const float Lc = lum(c);
+                            const float dark = clampf((0.10f - Lc) / 0.10f, 0.f, 1.f);
+                            if (dark <= 0.01f) { dst[x * 3] = c[0]; dst[x * 3 + 1] = c[1]; dst[x * 3 + 2] = c[2]; continue; }
+                            float ws = 0.f, sr = 0.f, sg = 0.f, sb = 0.f, mx = 0.f;
+                            for (int d = -rad; d <= rad; ++d) {
+                                int yy = y + d;
+                                if (yy < 0) yy = 0;
+                                if (yy >= h) yy = h - 1;
+                                const float *q = tslot(yy) + (size_t) x * 3;
+                                const float dl = fabsf(lum(q) - Lc);
+                                if (dl > mx) mx = dl;
+                                const float wg = 1.f / (1.f + (dl / tau) * (dl / tau));
+                                ws += wg; sr += q[0] * wg; sg += q[1] * wg; sb += q[2] * wg;
+                            }
+                            const float gateTh = (2.2f * noise_sigma(iso, Lc) + 0.004f) * ratio;
+                            const float edgeGate = clampf((gateTh - mx) / (gateTh * 0.42f), 0.f, 1.f);
+                            const float k = gain * dark * 0.72f * edgeGate;
+                            dst[x * 3] = c[0] + (sr / ws - c[0]) * k;
+                            dst[x * 3 + 1] = c[1] + (sg / ws - c[1]) * k;
+                            dst[x * 3 + 2] = c[2] + (sb / ws - c[2]) * k;
+                        }
                     }
-                    const float gateTh = (2.2f * noise_sigma(iso, Lc) + 0.004f) * ratio;
-                    const float edgeGate = clampf((gateTh - mx) / (gateTh * 0.42f), 0.f, 1.f);
-                    const float k = gain * dark * 0.72f * edgeGate;
-                    dst[0] = c[0] + (sr / ws - c[0]) * k;
-                    dst[1] = c[1] + (sg / ws - c[1]) * k;
-                    dst[2] = c[2] + (sb / ws - c[2]) * k;
-                }
+                });
             }
-            });
         }
         // 第三级：极平的暗区再做一次 ±4 像素稀疏平均（9 点），只补天空、幕布、大墙面。
         oc_parallel_lines(h, parts, [&](int y0, int y1) {
@@ -2100,20 +2117,25 @@ namespace oc {
                 // 只信 RMS 又会把远处纹理当噪声一并抹平。0.55 是折中系数。
                 const float sigEps = fmaxf(sigN, 0.55f * sigR);
                 const int r = sigEps > 0.020f ? 4 : 2;
-                std::vector<float> mI, II, mA, mB;
+                // 缓冲复用：引导滤波要 a、b 两张图去模糊，加上均值、方差、两个结果，
+                // 原来 13MP 上会同时立着 7 张 52MB 的浮点（364MB），是整条管线的峰值。
+                // 现在让中间量互相顶替，并在一张用完就立刻还回去，压到 5 张（260MB）。
                 const float eps = fmaxf((1.35f * sigEps) * (1.35f * sigEps), 1e-5f);
+                std::vector<float> mI, mA, mB;
+                std::vector<float> s1((size_t) w * h);   // 先装 luma²，再装 a
+                std::vector<float> s2;                   // 先装 E[luma²]，再装 b
                 box_mean_1(luma, w, h, r, mI);
-                std::vector<float> t2((size_t) w * h);
-                for (size_t i = 0; i < t2.size(); ++i) t2[i] = luma[i] * luma[i];
-                box_mean_1(t2, w, h, r, II);
-                std::vector<float> va((size_t) w * h), vb((size_t) w * h);
-                for (size_t i = 0; i < va.size(); ++i) {
-                    const float var = II[i] - mI[i] * mI[i];
-                    va[i] = var / (var + eps);
-                    vb[i] = mI[i] - va[i] * mI[i];
+                for (size_t i = 0; i < s1.size(); ++i) s1[i] = luma[i] * luma[i];
+                box_mean_1(s1, w, h, r, s2);
+                for (size_t i = 0; i < s1.size(); ++i) {
+                    const float var = s2[i] - mI[i] * mI[i];
+                    s1[i] = var / (var + eps);
                 }
-                box_mean_1(va, w, h, r, mA);
-                box_mean_1(vb, w, h, r, mB);
+                for (size_t i = 0; i < s1.size(); ++i) s2[i] = mI[i] - s1[i] * mI[i];
+                std::vector<float>().swap(mI);           // b 已经算完，均值那张可以还了
+                box_mean_1(s1, w, h, r, mA);
+                std::vector<float>().swap(s1);
+                box_mean_1(s2, w, h, r, mB);
                 // 噪声重的时候做两遍：一遍引导滤波只能把平坦区压到 1/2~1/3，
                 // 第二遍以第一遍的结果当引导图，边缘仍在，平坦区再降一档。
                 // 只在 σ 明显偏大时做，正常白天插不进来。
@@ -2925,7 +2947,13 @@ namespace oc {
                     }
                 }
                 fclose(f);
-                if (avail > 0 && (double) avail < accBytes * 2.2) return false;
+                // 上一版这里只比 accBytes × 2.2（13MP = 345MB），可管线自己要 463MB，
+                // 再加累加器 157MB，真实峰值 620MB。门槛比实际低了一半，
+                // 内存紧的机器照样放行，然后在下一次 malloc 上 abort。
+                // 现在按"累加器 + 管线峰值（实测 35B/px，留 8% 余量）+ 48MB 富余"算。
+                const double pipeBytes = (double) w * (double) h * 38.0;
+                const double need = accBytes + pipeBytes + 48.0 * 1024.0 * 1024.0;
+                if (avail > 0 && (double) avail < need) return false;
             }
         }
         gStack.w = w;

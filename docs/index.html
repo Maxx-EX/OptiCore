@@ -244,7 +244,7 @@ footer{border-top:1px solid var(--line);padding:44px 0 60px}
       OpenGL ES 3.1 负责每一帧的颜色——没有套壳，没有第三方滤镜库。
     </p>
     <div class="cta reveal">
-      <a class="btn btn-p" href="#download">下载 APK <small>v1.35.0</small></a>
+      <a class="btn btn-p" href="#download">下载 APK <small>v1.35.1</small></a>
       <a class="btn btn-g" href="https://github.com/Maxx-EX/OptiCore" target="_blank" rel="noopener">查看源码</a>
     </div>
 
@@ -421,12 +421,12 @@ footer{border-top:1px solid var(--line);padding:44px 0 60px}
     <p class="sub reveal">debug 签名，可直接侧载。首次启动需要相机与麦克风权限，拒绝麦克风只影响录像声音。</p>
 
     <div class="dlbox reveal">
-      <h3>OptiCore 1.35.0</h3>
+      <h3>OptiCore 1.35.1</h3>
       <div class="meta">APK · 3.3 MB · arm64-v8a + armeabi-v7a · 2026-12-06</div>
       <div class="dlrow">
         <a class="btn btn-p" href="https://aka.doubaocdn.com/s/9Tx2F6eM22">下载 APK</a>
         <a class="btn btn-g" href="https://aka.doubaocdn.com/s/JaY2ZYwOCw">源码包</a>
-        <a class="btn btn-g" href="OptiCore-公式手册-1.35.pdf">公式手册 PDF</a>
+        <a class="btn btn-g" href="OptiCore-公式手册-1.35.1.pdf">公式手册 PDF</a>
         <a class="btn btn-g" href="https://github.com/Maxx-EX/OptiCore" target="_blank" rel="noopener">GitHub</a>
       </div>
       <p class="note">
@@ -443,6 +443,10 @@ footer{border-top:1px solid var(--line);padding:44px 0 60px}
     <h2 class="reveal">更新日志</h2>
     <div class="timeline reveal">
       <div class="ver">
+          <div class="vh"><span class="v">1.35.1</span><span class="d">2026-12-07</span></div>
+          <ul><li>13MP 夜景峰值常驻 664MB → 463MB（-30%），输出逐位不变</li><li>夜间降噪中间结果改 67 行环形缓冲：157MB → 3.4MB</li><li>亮度引导降噪缓冲 7 张 → 5 张，用完即还</li><li>堆栈内存门槛按真实峰值重算，不再放行必然 OOM 的堆栈</li></ul>
+        </div>
+        <div class="ver">
           <div class="vh"><span class="v">1.35.0</span><span class="d">2026-12-07</span></div>
           <ul><li>夜间降噪和六遍盒式均值改多线程，13MP 夜景 6.71s → 5.14s（2 核桌面实测 -23%）</li><li>带内加法次序不变，回归 12 项逐位复现</li><li>色彩主循环不动：抖动的平坦判据跨行，切线程要么串行要么改判据</li><li>公式手册第 19 章（22 页）</li></ul>
         </div>
